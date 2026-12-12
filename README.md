@@ -2,7 +2,7 @@
 
 LED-Digitaluhr im Stil der Designvorlage: schwarzer Grund, große grüne
 7-Segment-Ziffern `HH:MM:SS` (Sekunden kleiner), Weckerstatus oben links,
-Wochentagsreihe `SO. MO. DI. MI. DO. FR. SA.` mit hervorgehobenem
+Wochentagsreihe `MO. DI. MI. DO. FR. SA. SO.` (Woche beginnt Montag) mit hervorgehobenem
 aktuellen Tag, darunter das Datum, dazu Wecker und Stoppuhr mit
 Rundenzeit. Wetter, Akku und Nachrichten sind bewusst **nicht** enthalten –
 auch nicht als Platzhalter.
@@ -19,8 +19,8 @@ Originaldateien im Projekt, ehrlicher Teststatus statt Behauptungen.
 ihre Icons, starten und funktionieren prinzipiell. Darauf aufbauend
 wurde die Uhr am selben Tag verbessert (Systemschrift Berkeley,
 Teil-Neuzeichnung gegen Flackern, feinere Grafik, siehe Update am
-Ende). Aktuelle Datei: `g1clock.geo`, 11364 Byte, SHA256
-`459bdc2b956db79747807da13f1f2b9d2ca4f799d96c5d25a7db10ee828f75f5`,
+Ende). Aktuelle Datei: `g1clock.geo`, 11396 Byte, SHA256
+`940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`,
 gebaut mit dem SDK (Commit `8ff60e9`, plus `sdk-patch/icon-support.patch`)
 und NASM 2.16.01, `sdk.pl inspect` ohne Warnungen (11 Ressourcen,
 Icon erhalten). Verifiziert zusätzlich per DOSBox-Laufzeittest mit
@@ -44,7 +44,7 @@ für die zur Laufzeit benutzte Berkeley-Systemschrift), groß und klein:
   Doppelpunkt blinkt im Sekundentakt, nicht leuchtende Segmente schwach
   sichtbar (Geister-8 wie auf der Vorlage).
 - **Wochentag und Datum:** aktueller Tag hellgrün, übrige schwach;
-  Datum als `SA., DEZ. 12 2026`.
+  Datum deutsch als `SA., 12. DEZ. 2026`.
 - **Wecker:** einstellbare Weckzeit, Ein/Aus, Statuszeile
   `KEIN WECKER` bzw. `WECKER 07:00 EIN`. Beim Auslösen blinkt die Anzeige
   rot/grün, es piept (abschaltbar), `S` gibt +5 Minuten Schlummerzeit,
@@ -90,7 +90,7 @@ Einstellungen werden nicht gespeichert.
 |---|---|
 | `project.json` | SDK-Manifest: Name `g1clock`, Token `G1CK`, Startgröße 640×350 |
 | `clock.nasm` | Gesamte Anwendung (8086-NASM, eine Datei wie das SDK-Beispiel) |
-| `g1clock.geo` | Gebaute Anwendung (11364 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
+| `g1clock.geo` | Gebaute Anwendung (11396 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
 | `tools/render_preview.py` | Layout-Simulation (kein GEOS-Screenshot) |
 | `preview-320.png`, `preview-640.png` | Simulierte Anzeige klein/groß |
 | `tests/test_logic.py` | Host-Tests der Logik (Wecker, Stoppuhr, Layout) |
@@ -231,7 +231,7 @@ prinzipiell. Kritik: Grafik zu grob, Texte sollen die
 Systemschrift nutzen. Nur die Uhr wurde daraufhin verbessert:
 
 - **Systemschrift Berkeley (Font-ID 0202h)** für alle Texte:
-  Weckerstatus, Wochentage SO.–SA., Datum, STOPP/RUNDE, Buttons
+  Weckerstatus, Wochentage MO.–SO., Datum, STOPP/RUNDE, Buttons
   (WECKER/EIN/AUS/START/RUNDE usw.), Einstell- und Alarmtexte,
   Hundertstel und Rundenzeit. Über die dokumentierten Ordinale
   `GrSetFont` (366), `GrSetTextColor` (359) und `GrDrawText` (330);
@@ -279,4 +279,28 @@ Retest kurz prüfen (W/E/Leertaste/R/Z/S).
 
 Aktuelle Datei: `g1clock.geo`, 11364 Byte, SHA256
 `459bdc2b956db79747807da13f1f2b9d2ca4f799d96c5d25a7db10ee828f75f5`.
+Kein GitHub-Upload erfolgt.
+
+
+## Update 12.12.2026 – Datum und Wochenbeginn
+
+Johannes' Retest der verbesserten Version: Alles viel besser und gut
+zu lesen (Berkeley-Schrift). Zwei Korrekturen an der Uhr:
+
+- Datum in deutscher Reihenfolge: `SA., 12. DEZ. 2026` statt
+  `SA., DEZ. 12 2026` (Tag mit Punkt vor dem Monat).
+- Wochentagsreihe beginnt mit Montag: `MO. DI. MI. DO. FR. SA. SO.`;
+  die Hervorhebung folgt der Anzeigeposition (Samstag vorletzte,
+  Sonntag letzte Position).
+
+Verifikation: SDK-Build und `sdk.pl inspect` ohne Warnungen,
+12 Host-Tests (inkl. Wochenreihenfolge/Datumsformat) und statischer
+Quellcheck OK. DOSBox-Laufzeittest mit Kopie des deutschen
+GeoWorks 1.2.8 (nur lokale Referenz): Wochentagsreihe MO.–SO. mit
+hell hervorgehobenem SA. an vorletzter Position, Datum
+`SA., 12. DEZ. 2026` per Screenshot geprüft. `native_runtime_tested`
+bleibt bis zu Johannes' Retest `false`.
+
+Aktuelle Datei: `g1clock.geo`, 11396 Byte, SHA256
+`940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`.
 Kein GitHub-Upload erfolgt.

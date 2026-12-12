@@ -1889,8 +1889,10 @@ draw_clock:
  pop bp
  ret
 
-; Wochentagsreihe SO. MO. DI. MI. DO. FR. SA. und Datum darunter,
-; in Berkeley-Schrift. Aktueller Tag hell, uebrige dunkelgruen.
+; Wochentagsreihe MO. DI. MI. DO. FR. SA. SO. (Woche beginnt Montag)
+; und Datum darunter, in Berkeley-Schrift. Aktueller Tag hell,
+; uebrige dunkelgruen. ST_DOW: 0=So .. 6=Sa, Anzeigeposition daher
+; (ST_DOW+6) mod 7 (Sa = vorletzte, So = letzte Position).
 draw_weekday_date:
  push bp
  mov bp,sp
@@ -1975,8 +1977,14 @@ draw_weekday_date:
  mov ax,[bp-4]
  mov [ST_TY],ax
  mov byte [ST_TCOL],COL_DIMTXT
- mov al,[bp-10]
- cmp al,[ST_DOW]
+ xor ah,ah
+ mov al,[ST_DOW]                 ; 0=So..6=Sa -> Position MO.=0..SO.=6
+ add al,6
+ cmp al,7
+ jb .dow_pos_ok
+ sub al,7
+.dow_pos_ok:
+ cmp ax,[bp-10]
  jne .weekday_color
  mov byte [ST_TCOL],COL_LED
 .weekday_color:
@@ -1988,7 +1996,7 @@ draw_weekday_date:
  inc word [bp-10]
  cmp word [bp-10],7
  jb .weekday_loop
- ; Datum links: SA., DEZ. 12 2026
+ ; Datum links, deutsche Reihenfolge: SA., 12. DEZ. 2026
  mov ax,[bp-6]
  mov [ST_TY],ax
  mov ax,[bp-2]
@@ -2000,12 +2008,26 @@ draw_weekday_date:
  jbe .dow_ok
  mov bl,0
 .dow_ok:
+ add bl,6                        ; 0=So..6=Sa -> Tabellenindex MO.=0..SO.=6
+ cmp bl,7
+ jb .dow_idx_ok
+ sub bl,7
+.dow_idx_ok:
  mov si,bx
  shl si,1
  shl si,1
  add si,weekday_names
  call text_str
  mov si,str_comma_space
+ call text_str
+ mov al,[ST_DAY]
+ call text_2digit
+ xor ah,ah                       ; Punkt nicht unter dem Fuss der
+ mov al,[ST_FSIZE]               ; zweiten Ziffer verstecken
+ shr ax,1
+ shr ax,1
+ add [ST_TX],ax
+ mov si,str_dot_space
  call text_str
  xor bh,bh
  mov bl,[ST_MONTH]
@@ -2024,10 +2046,6 @@ draw_weekday_date:
  call text_str
  mov si,str_dot_space
  call text_str
- mov al,[ST_DAY]
- call text_2digit
- mov al,' '
- call text_char
  mov ax,[ST_YEAR]
  call text_year
  add sp,10
@@ -2745,14 +2763,14 @@ seg_table: db 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f
 width_caps:
  db 67,67,72,72,61,56,72,72,33,39,67,61,89
  db 72,72,56,72,67,67,61,72,67,94,67,67,61
-weekday_names:
- db "SO.",0
+weekday_names:                     ; Anzeigereihenfolge MO. bis SO.
  db "MO.",0
  db "DI.",0
  db "MI.",0
  db "DO.",0
  db "FR.",0
  db "SA.",0
+ db "SO.",0
 month_names:
  db "JAN",0
  db "FEB",0

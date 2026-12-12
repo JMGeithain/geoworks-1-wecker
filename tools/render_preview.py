@@ -133,13 +133,14 @@ def render(width, height, path):
     two(d, x, y_s, dw_s, dh_s, 3)
     wy = digit_y + dh + height // 28
     slot = (width - 2 * margin) // 7
-    for i, name in enumerate(["SO.", "MO.", "DI.", "MI.", "DO.", "FR.",
-                              "SA."]):
+    for i, name in enumerate(["MO.", "DI.", "MI.", "DO.", "FR.", "SA.",
+                              "SO."]):
         tw = d.textlength(name, font=fnt)
+        # SA. ist die vorletzte Position (Woche beginnt Montag)
         text(d, margin + i * slot + (slot - tw) / 2, wy, name, fnt,
-             LED if i == 6 else DIM)
+             LED if i == 5 else DIM)
     dy = wy + fsize + height // 36
-    text(d, margin, dy, "SA., DEZ. 12 2026", fnt, LED)
+    text(d, margin, dy, "SA., 12. DEZ. 2026", fnt, LED)
     sy = dy + fsize + height // 22
     sdw, sdh = dw // 3, dh // 3
     text(d, margin, sy + max(0, (sdh - fsize) // 2), "STOPP", fnt, DIM)

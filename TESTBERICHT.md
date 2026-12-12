@@ -192,3 +192,20 @@ Offen: Johannes' Retest dieser Version auf seinem System
 (inkl. Tastatur W/E/Leertaste/R/Z/S und Flacker-Eindruck);
 `native_runtime_tested` bleibt bis dahin `false`. Kein
 GitHub-Upload.
+
+
+## Update 12.12.2026 – Datum/Wochenbeginn (Johannes' Korrekturen)
+
+Johannes' Retest der verbesserten Version (11364 Byte): alles viel
+besser und gut zu lesen. Korrekturen umgesetzt: Datum deutsch
+`SA., 12. DEZ. 2026`, Wochentagsreihe `MO. DI. MI. DO. FR. SA. SO.`
+mit Hervorhebung an der Anzeigeposition (SA. vorletzte).
+
+- [x] DOSBox-Test (Kopie GeoWorks 1.2.8): Reihe MO.–SO., SA. hell
+      hervorgehoben, Datum `SA., 12. DEZ. 2026` (Screenshot)
+- [x] Host-Tests 12 OK, statischer Check OK, Inspect ohne Warnungen
+- [ ] Johannes' Retest dieser Version auf seinem System
+
+Getestete Datei: `g1clock.geo`, 11396 Byte, SHA256
+`940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`.
+Kein GitHub-Upload.

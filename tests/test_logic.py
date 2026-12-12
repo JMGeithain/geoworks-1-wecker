@@ -5,6 +5,8 @@ Dies ist ein Modell der Zustandslogik (Wecker, Stoppuhr, 7-Segment,
 Layout-Skalierung), kein Lauf des GEOS-Programms. Es prueft die
 Rechenvorschriften, die in der Assemblerquelle von Hand umgesetzt sind.
 """
+import pathlib
+import re
 import unittest
 
 SEG = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F]
@@ -209,6 +211,25 @@ class LogicTest(unittest.TestCase):
         # Laufende Stoppuhr: nur ihre Ziffern (plus ggf. Sekunde)
         self.assertEqual(flags(False, False, False, False, 12, 30,
                                False, True), RD_SW)
+
+
+    def test_weekday_order_and_german_date(self):
+        # Woche beginnt Montag; ST_DOW (DOS) ist 0=So..6=Sa, die
+        # Anzeigeposition daher (dow+6)%7: Mo=0, Sa=5, So=6.
+        names = ["MO.", "DI.", "MI.", "DO.", "FR.", "SA.", "SO."]
+        self.assertEqual(names[(1 + 6) % 7], "MO.")
+        self.assertEqual(names[(6 + 6) % 7], "SA.")
+        self.assertEqual(names[(0 + 6) % 7], "SO.")
+        src = (pathlib.Path(__file__).resolve().parent.parent
+               / "clock.nasm").read_text()
+        table = src.split("weekday_names:")[1].split("month_names:")[0]
+        self.assertEqual(re.findall(r'db "([A-Z]{2}\.)"', table), names)
+        # Datum deutsch: Wochentag, Tag mit Punkt, Monat, Jahr --
+        # die Tageszahl wird vor dem Monatsnamen gezeichnet.
+        date = src.split("deutsche Reihenfolge")[1].split("draw_stopwatch")[0]
+        self.assertLess(date.index("mov al,[ST_DAY]"),
+                        date.index("add si,month_names"))
+        self.assertIn("SA., 12. DEZ. 2026", src)
 
 
 if __name__ == "__main__":
