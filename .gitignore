@@ -1,0 +1,4 @@
+build/
+*.geo
+*.bin
+__pycache__/
