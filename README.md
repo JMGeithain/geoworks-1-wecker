@@ -27,6 +27,14 @@ Ensemble-1.2-Installation. Verifiziert sind außerdem die Host-Tests
 unter `tests/` (siehe „Build“ und „Tests“). Offen bleibt der
 Laufzeittest unter GeoWorks 1.2 (siehe „Annahmen“).
 
+## Vorschau
+
+Simulierte Anzeige (kein GEOS-Screenshot), maximiert und klein:
+
+![Uhr Wecker Stoppuhr, große Anzeige](preview-640.png)
+
+![Uhr Wecker Stoppuhr, kleine Anzeige](preview-320.png)
+
 ## Funktionen
 
 - **Uhr:** Stunden:Minuten groß, Sekunden kleiner und untenbündig,

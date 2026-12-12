@@ -1,4 +1,5 @@
 build/
 *.geo
+!g1clock.geo
 *.bin
 __pycache__/
