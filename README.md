@@ -14,22 +14,25 @@ und Manifest folgen dem GUI-Beispiel des SDK (`project.json` plus eine
 NASM-Hauptquelle); wie in den übrigen GeoWorks-1-Projekten gilt: keine
 Originaldateien im Projekt, ehrlicher Teststatus statt Behauptungen.
 
-**Status: mit dem SDK gebaut, aber noch nicht nativ getestet.**
-`native_runtime_tested` steht im Manifest weiterhin auf `false` – ein
-erfolgreicher Build ist kein Laufzeitnachweis. Am 12.12.2026 wurde
-`g1clock.geo` mit dem SDK (Commit `8ff60e9`) und NASM 2.16.01 erzeugt:
-6160 Byte, SHA256
-`2c8fc9dd539d8e5b4b252b530d421a9344aa305dce07ce257b45084d50a2ccf2`,
-strukturell gültiges PC/GEOS-1.x-Format (Kernel 622.3, UI 693.0),
-reproduzierbar mit identischem Hash. Gebaut wurde ohne
-`--target-root`, also ohne Zielprüfung gegen eine eigene
-Ensemble-1.2-Installation. Verifiziert sind außerdem die Host-Tests
-unter `tests/` (siehe „Build“ und „Tests“). Offen bleibt der
-Laufzeittest unter GeoWorks 1.2 (siehe „Annahmen“).
+**Status: läuft in Johannes' GeoWorks 1.2.8.** Sein Retest am
+12.12.2026: Alle drei Apps (Uhr, Squad Brücke, Kronenreich) zeigen
+ihre Icons, starten und funktionieren prinzipiell. Darauf aufbauend
+wurde die Uhr am selben Tag verbessert (Systemschrift Berkeley,
+Teil-Neuzeichnung gegen Flackern, feinere Grafik, siehe Update am
+Ende). Aktuelle Datei: `g1clock.geo`, 11364 Byte, SHA256
+`459bdc2b956db79747807da13f1f2b9d2ca4f799d96c5d25a7db10ee828f75f5`,
+gebaut mit dem SDK (Commit `8ff60e9`, plus `sdk-patch/icon-support.patch`)
+und NASM 2.16.01, `sdk.pl inspect` ohne Warnungen (11 Ressourcen,
+Icon erhalten). Verifiziert zusätzlich per DOSBox-Laufzeittest mit
+einer Kopie des deutschen GeoWorks 1.2.8 (SVGA 800×600) und den
+Host-Tests unter `tests/`. `native_runtime_tested` bleibt im
+Manifest `false`, bis Johannes auch diese Version auf seinem System
+bestätigt.
 
 ## Vorschau
 
-Simulierte Anzeige (kein GEOS-Screenshot), maximiert und klein:
+Simulierte Anzeige (kein GEOS-Screenshot; Serifenschrift als Ersatz
+für die zur Laufzeit benutzte Berkeley-Systemschrift), groß und klein:
 
 ![Uhr Wecker Stoppuhr, große Anzeige](preview-640.png)
 
@@ -87,8 +90,7 @@ Einstellungen werden nicht gespeichert.
 |---|---|
 | `project.json` | SDK-Manifest: Name `g1clock`, Token `G1CK`, Startgröße 640×350 |
 | `clock.nasm` | Gesamte Anwendung (8086-NASM, eine Datei wie das SDK-Beispiel) |
-| `g1clock.geo` | Gebaute Anwendung (6160 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
-| `tools/gen_font.py` | Erzeugt die eingebettete eigene 5×7-Zeichentabelle |
+| `g1clock.geo` | Gebaute Anwendung (11364 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
 | `tools/render_preview.py` | Layout-Simulation (kein GEOS-Screenshot) |
 | `preview-320.png`, `preview-640.png` | Simulierte Anzeige klein/groß |
 | `tests/test_logic.py` | Host-Tests der Logik (Wecker, Stoppuhr, Layout) |
@@ -136,8 +138,8 @@ mit Binärhash und Zielkonfiguration in einen Testbericht, bevor
 ## Annahmen – bitte beim ersten Laufzeittest prüfen
 
 Das SDK belegt nur 32 Kernel-Aufrufe; diese Anwendung benutzt
-ausschließlich dokumentierte Ordinale (149, 169, 184, 211, 212, 336,
-355, 440, 446, 447, 489). Für eine Uhr fehlen im belegten Ausschnitt
+ausschließlich dokumentierte Ordinale (149, 169, 184, 211, 212, 330,
+336, 355, 359, 366, 440, 446, 447, 489). Für eine Uhr fehlen im belegten Ausschnitt
 aber Timer-Start, Datum/Uhrzeit, Ton und die genauen Eingabeparameter.
 Diese Punkte sind in `clock.nasm` als Annahmen markiert und einzeln
 abschaltbar (`USE_DOS_TIME`, `USE_POLL_LOOP`, `USE_SPEAKER_BEEP`):
@@ -184,3 +186,97 @@ erneuter Lauf der beiden Host-Tests oben hinzu, ebenfalls fehlerfrei.
 Nicht verifiziert: Verhalten unter GeoWorks 1.2, Zielprüfung gegen
 eine eigene Ensemble-1.2-Installation, Eingabe- und Timer-Annahmen
 oben.
+
+## Update 12.12.2026 – Fehlerbehebung und Icon
+
+Erster Test in Johannes' echter GeoWorks-1-Installation: Alle drei Apps
+(Uhr, Squad Brücke, Kronenreich) stürzten ab und zeigten kein eigenes
+Icon. Symptom hier: Beim Starten passierte scheinbar gar nichts (kein Fenster, kein Fehlerdialog).
+
+Ursache: `app_open` rief `update_time` (DOS-Zeit, INT 21h) vor `ObjCallSuperNoLock` auf und zerstörte damit AX (die Nachricht 0A01h) – die Superklasse bekam eine falsche Nachricht und öffnete kein Fenster. Gemeinsam behoben in allen drei Apps:
+
+- Eintrittsregister in `app_open` sichern/wiederherstellen, damit
+  `ObjCallSuperNoLock` (489) AX=0A01h und die übrigen Parameter
+  unverändert bekommt (wie in Johannes' laufender Schnecke-App,
+  geoworks-1-snake).
+- Stack-Bilanzen der Zeichenroutinen korrigiert.
+- Pfeiltasten als VC-Codes 90h–93h (statt 1Ch–1Fh), wie Schnecke.
+- GState-Handle (DI) in den Grafik-Wrappern frisch aus dem Zustand
+  laden; Tick-Wiedereintrittsschutz (synchron zugestellte Ticks werden
+  verworfen, wie Schnecke).
+- Eigenes Icon: `icon.txt` (32×20, eigene Grafik) plus
+  Moniker-Liste mit sechs Varianten (64×40/48×30 Farbe+Mono,
+  64×18/48×14 Mono) als zusätzliche Ressourcen – Format wie in
+  Johannes' geoworks-1-snake (`sdk-patch/icon-support.patch` dort).
+  Die nötige SDK-Erweiterung (Icons.pm, Moniker-Liste in Objects.pm,
+  `icon`/`window_hint`/`view.max_width|max_height` in project.json)
+  liegt als `sdk-patch/icon-support.patch` bei; Vorschau:
+  `icon-preview.png`.
+- `window_hint` [7,2] und maximale Fenstergröße 2048×1536 wie Schnecke.
+
+Verifikation hier: Laufzeittest unter DOSBox mit einer Kopie von
+Johannes' deutschem GeoWorks 1.2.8 (SVGA 800×600): Icon erscheint im
+GeoManager, App startet und ist bedienbar. Das ersetzt nicht den
+Retest auf Johannes' System; `native_runtime_tested` bleibt `false`.
+
+Aktuelle Datei: `g1clock.geo`, 10180 Byte, SHA256 `5dcad297b93d9439120199c3936fa79b779e3a987765ba786ad00bd91ff902b6`,
+gebaut mit NASM 3.02, `sdk.pl inspect` ohne Warnungen (11 Ressourcen).
+
+
+## Update 12.12.2026 – Systemschrift, Flacker-Fix, feinere Grafik
+
+Johannes' Retest der Icon-Version (10180 Byte) auf seinem GeoWorks
+1.2.8: Icons da, alle drei Apps starten und funktionieren
+prinzipiell. Kritik: Grafik zu grob, Texte sollen die
+Systemschrift nutzen. Nur die Uhr wurde daraufhin verbessert:
+
+- **Systemschrift Berkeley (Font-ID 0202h)** für alle Texte:
+  Weckerstatus, Wochentage SO.–SA., Datum, STOPP/RUNDE, Buttons
+  (WECKER/EIN/AUS/START/RUNDE usw.), Einstell- und Alarmtexte,
+  Hundertstel und Rundenzeit. Über die dokumentierten Ordinale
+  `GrSetFont` (366), `GrSetTextColor` (359) und `GrDrawText` (330);
+  die eigene 5×7-Pixel-Schrift und `tools/gen_font.py` sind entfernt.
+  Die Punktgröße hängt an der Fenstergröße
+  (`min(W/40, H/16)`, begrenzt auf 9–22 pt: 320×180 → 9 pt,
+  640×350 → 16 pt, 800×600 → 20 pt). Eine Textbreiten-API belegt
+  das SDK nicht, daher schätzt eine Zeichentabelle die Breiten
+  (Serifenschrift-Werte + 5 % Korrektur, im DOSBox-Test gemessen)
+  für Zentrierung und Cursor-Vorschub. `GrDrawText`-y ist die
+  Oberkante der Glyphen (im Test geprüft, kein Grundlinien-Versatz).
+  Große Uhrzeit und kleine Stoppuhr-Ziffern bleiben bewusst
+  7-Segment-Grafik (LED-Charakter, keine Breiten-Sprünge durch
+  Proportionalschrift). Umlaute/ß kommen in den Texten nicht vor
+  (Umschreibung, z. B. MRZ), daher kein Zeichensatz-Risiko.
+- **Flackern:** Der Tick zeichnet nur geänderte Bereiche neu –
+  Sekunden und blinkende Doppelpunkte pro Sekunde, HH:MM nur bei
+  Minutenwechsel, Stoppuhr-Ziffern nur bei laufender Stoppuhr,
+  Status/Datum/Wochentag/Buttons nur bei Änderung (Klingelbeginn/
+  -ende, Mitternacht). Keine Vollflächen-Löschung pro Tick;
+  Vollbild nur bei Expose, Größenwechsel und Bedienaktionen.
+- **Grafik feiner:** abgeschrägte 7-Segment-Enden mit schmalen
+  Fugen, Geister-8 dunkelgrau statt mittelgrün, 1-px-Glanzkante bei
+  großen Ziffern, Doppelpunkte als Plusform, Buttons mit Füllung,
+  Lichtkante und Schatten, Doppelrahmen. Icon unverändert.
+- **Nebenbei behoben:** `compute_now_cs` vergaß die Sekunden – die
+  Stoppuhr sprang dadurch innerhalb jeder Minute auf
+  23:59:59.xx zurück. Jetzt zählt sie korrekt.
+
+Verifikation: SDK-Build und `sdk.pl inspect` ohne Warnungen
+(11 Ressourcen), Host-Tests (`test_logic.py` 11 Tests inkl.
+Schriftgrößen/Textbreiten/Tick-Flags, `check_source.py` inkl.
+Berkeley-Ordinalen) fehlerfrei. DOSBox-Laufzeittest mit Kopie des
+deutschen GeoWorks 1.2.8 (SVGA 800×600, nur lokale Referenz, nichts
+davon im Projekt): Icon im GeoManager, App startet, Berkeley-Schrift
+sichtbar, Wecker per Maus gestellt (08:01 EIN), Stoppuhr
+Start/Runde/Stopp korrekt, Klingeln mit roten Ziffern und
++5-MIN/AUS-Buttons (Testvariante mit Wecker auf +3 Minuten), AUS
+stoppt, maximiertes Fenster (800×600, 20 pt) und kleines Fenster
+(320×180, 9 pt, Testvariante mit kleinerer Startgröße) lesbar.
+Nicht nachweisbar war in DOSBox die Tastaturbedienung (Fokus;
+Mausbedienung vollständig geprüft, Eingabe-Code unverändert
+gegenüber der von Johannes bestätigten Version) – bitte beim
+Retest kurz prüfen (W/E/Leertaste/R/Z/S).
+
+Aktuelle Datei: `g1clock.geo`, 11364 Byte, SHA256
+`459bdc2b956db79747807da13f1f2b9d2ca4f799d96c5d25a7db10ee828f75f5`.
+Kein GitHub-Upload erfolgt.

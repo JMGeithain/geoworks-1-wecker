@@ -62,11 +62,23 @@ if offsets:
         errors.append(f"DGROUP-Belegung {lo:#x}..{hi:#x} außerhalb 0C0h..0FFh")
 
 # Nur dokumentierte Kernel-Ordinale?
-documented = {149, 169, 184, 211, 212, 336, 355, 440, 446, 447, 489}
+documented = {149, 169, 184, 211, 212, 330, 336, 355, 359, 366, 440, 446, 447, 489}
 used = {int(n) for n in re.findall(r"KCALL\s+(\d+)", src)}
 undocumented = used - documented
 if undocumented:
     errors.append(f"Nicht dokumentierte KCALL-Ordinale: {sorted(undocumented)}")
+
+# Systemschrift Berkeley statt eigener Pixel-Schrift?
+if "0x0202" not in src:
+    errors.append("Berkeley Font-ID 0202h fehlt")
+for ordinal in (330, 359, 366):
+    if ordinal not in used:
+        errors.append(f"Systemschrift-Ordinal {ordinal} wird nicht benutzt")
+if "glyphs:" in src:
+    errors.append("Eigene 5x7-Glyphentabelle noch vorhanden")
+# Teil-Neuzeichnung im Tick statt Vollbild?
+if "redraw_partial" not in src or "RD_CLOCK_SEC" not in src:
+    errors.append("Teil-Neuzeichnung (redraw_partial) fehlt")
 
 if errors:
     print("\n".join(errors))

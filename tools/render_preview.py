@@ -1,32 +1,84 @@
 #!/usr/bin/env python3
 """Layout-Simulation der LED-Anzeige (kein GEOS-Screenshot).
 
-Zeichnet mit denselben Maßformeln wie draw_all in clock.nasm eine
-Vorschau für eine kleine und eine große Fenstergröße, damit sich
-Proportionen und Lesbarkeit ohne GeoWorks-Lauf prüfen lassen.
+Zeichnet mit denselben Maßformeln wie clock.nasm eine Vorschau für
+eine kleine und eine große Fenstergröße. Texte erscheinen in einer
+Serifenschrift als Ersatz für die GeoWorks-Systemschrift Berkeley
+(Font-ID 0202h), die die App zur Laufzeit benutzt; die Segmente sind
+abgeschrägt mit Geister-8 und Glanzkante wie in draw_digit.
 Erfordert Pillow; Ausgabe: preview-320.png und preview-640.png.
 """
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 SEG = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F]
 BLACK = (0, 0, 0)
-DIM = (0, 110, 0)
-LED = (0, 255, 60)
+GHOST = (85, 85, 85)       # Geister-8, dunkelgrau
+DIM = (0, 170, 0)          # inaktiver Text / Rahmen, gruen
+LED = (85, 255, 85)        # hellgruen
+WHITE = (255, 255, 255)    # Glanzkante
+BTN = (85, 85, 85)         # Schaltflaechen-Fuellung
+HILITE = (170, 170, 170)   # Lichtkante
+
+SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
+
+
+def font(fsize):
+    try:
+        return ImageFont.truetype(SERIF, fsize)
+    except OSError:
+        return ImageFont.load_default()
+
+
+def hseg(d, x, y, w, t, color, highlight):
+    if t < 4 or w <= t:
+        d.rectangle((x, y, x + w - 1, y + t - 1), fill=color)
+        return
+    d.rectangle((x + t // 2, y, x + w - t // 2 - 1, y + t - 1), fill=color)
+    cap_h = t - t // 2
+    d.rectangle((x, y + t // 4, x + t // 2 - 1, y + t // 4 + cap_h - 1),
+                fill=color)
+    d.rectangle((x + w - t // 2, y + t // 4, x + w - 1,
+                 y + t // 4 + cap_h - 1), fill=color)
+    if highlight and t >= 6:
+        d.rectangle((x + t // 2, y, x + w - t // 2 - 1, y), fill=WHITE)
+
+
+def vseg(d, x, y, t, length, color, highlight):
+    if t < 4 or length <= t:
+        d.rectangle((x, y, x + t - 1, y + length - 1), fill=color)
+        return
+    d.rectangle((x, y + t // 2, x + t - 1, y + length - t // 2 - 1),
+                fill=color)
+    cap_w = t - t // 2
+    d.rectangle((x + t // 4, y, x + t // 4 + cap_w - 1, y + t // 2 - 1),
+                fill=color)
+    d.rectangle((x + t // 4, y + length - t // 2,
+                 x + t // 4 + cap_w - 1, y + length - 1), fill=color)
+    if highlight and t >= 6:
+        d.rectangle((x, y + t // 2, x, y + length - t // 2 - 1),
+                    fill=WHITE)
 
 
 def digit(d, x, y, w, h, value, color=LED):
-    t = max(2, w // 6)
-    rects = {
-        1: (x + t // 2, y, x + w - t, y + t),
-        2: (x + w - t, y + t // 2, x + w, y + h // 2 - t // 2),
-        4: (x + w - t, y + h // 2 + t // 2, x + w, y + h - t // 2),
-        8: (x + t // 2, y + h - t, x + w - t, y + h),
-        16: (x, y + h // 2 + t // 2, x + t, y + h - t // 2),
-        32: (x, y + t // 2, x + t, y + h // 2 - t // 2),
-        64: (x + t // 2, y + h // 2 - t // 2, x + w - t, y + h // 2 + t // 2),
+    t = max(2, w // 7)
+    gap = t // 4
+    hh = h // 2
+    segs = {
+        1: ("h", x + gap, y, w - 2 * gap),
+        64: ("h", x + gap, y + hh - t // 2, w - 2 * gap),
+        8: ("h", x + gap, y + h - t, w - 2 * gap),
+        32: ("v", x, y + gap, hh - 2 * gap),
+        2: ("v", x + w - t, y + gap, hh - 2 * gap),
+        16: ("v", x, y + hh + gap, hh - 2 * gap),
+        4: ("v", x + w - t, y + hh + gap, hh - 2 * gap),
     }
-    for bit, rect in rects.items():
-        d.rectangle(rect, fill=color if SEG[value] & bit else (0, 40, 0))
+    for bit, (kind, sx, sy, length) in segs.items():
+        lit = bool(SEG[value] & bit)
+        col = color if lit else GHOST
+        if kind == "h":
+            hseg(d, sx, sy, length, t, col, lit)
+        else:
+            vseg(d, sx, sy, t, length, col, lit)
 
 
 def two(d, x, y, w, h, value):
@@ -37,57 +89,87 @@ def two(d, x, y, w, h, value):
 
 def colon(d, x, y, w, h, color=LED):
     s = max(2, w // 2)
-    d.rectangle((x + w // 4, y + h // 4, x + w // 4 + s, y + h // 4 + s), fill=color)
-    d.rectangle((x + w // 4, y + 3 * h // 4 - s, x + w // 4 + s, y + 3 * h // 4), fill=color)
+    for dy in (h // 4, h // 2 + h // 4 - s):
+        cx, cy = x + w // 4, y + dy
+        if s >= 5:  # Plusform wie colon_dot
+            d.rectangle((cx + 1, cy, cx + s - 2, cy + s - 1), fill=color)
+            d.rectangle((cx, cy + 1, cx + s - 1, cy + s - 2), fill=color)
+        else:
+            d.rectangle((cx, cy, cx + s - 1, cy + s - 1), fill=color)
+
+
+def text(d, x, y, s, fnt, color):
+    d.text((x, y), s, font=fnt, fill=color)
+    return x + d.textlength(s, font=fnt)
 
 
 def render(width, height, path):
     img = Image.new("RGB", (width, height), BLACK)
     d = ImageDraw.Draw(img)
     margin = max(6, width // 20)
+    fsize = max(9, min(22, min(width // 40, height // 16)))
+    fnt = font(fsize)
     dw = width // 9
     dh = min(height * 36 // 100, dw * 2)
     digit_y = height // 7
-    dw_s, colon_w, gap = dw * 3 // 5, dw // 3, dw // 6
+    # Doppelrahmen
+    d.rectangle((margin // 2, margin // 2, width - margin // 2 - 1,
+                 height - margin // 2 - 1), outline=DIM)
+    d.rectangle((margin // 2 + 2, margin // 2 + 2,
+                 width - margin // 2 - 3, height - margin // 2 - 3),
+                outline=BTN)
+    text(d, margin, height // 24, "KEIN WECKER", fnt, DIM)
+    dw_s, dh_s = dw * 3 // 5, dh * 3 // 5
+    colon_w, gap = dw // 3, dw // 6
     total = 4 * dw + 2 * dw_s + 2 * colon_w + 7 * gap
     x = (width - total) // 2
-    scale = max(1, min(4, width // 240))
-    d.text((margin, height // 24), "KEIN WECKER", fill=DIM)
-    x = two(d, x, digit_y, dw, dh, 9) + gap
+    x = two(d, x, digit_y, dw, dh, 21) + gap
     colon(d, x, digit_y, colon_w, dh)
     x += colon_w + gap
-    x = two(d, x, digit_y, dw, dh, 58) + gap
-    dh_s = dh * 3 // 5
+    x = two(d, x, digit_y, dw, dh, 16) + gap
     y_s = digit_y + dh - dh_s
     colon(d, x, y_s, colon_w, dh_s)
     x += colon_w + gap
-    two(d, x, y_s, dw_s, dh_s, 49)
+    two(d, x, y_s, dw_s, dh_s, 3)
     wy = digit_y + dh + height // 28
     slot = (width - 2 * margin) // 7
-    for i, name in enumerate(["SO.", "MO.", "DI.", "MI.", "DO.", "FR.", "SA."]):
-        d.text((margin + i * slot + slot // 3, wy), name,
-               fill=LED if i == 6 else DIM)
-    dy = wy + 7 * scale + height // 36
-    d.text((margin, dy), "SA., DEZ. 12 2026", fill=LED)
-    sy = dy + 7 * scale + height // 22
-    d.text((margin, sy + dh // 6), "STOPP", fill=DIM)
+    for i, name in enumerate(["SO.", "MO.", "DI.", "MI.", "DO.", "FR.",
+                              "SA."]):
+        tw = d.textlength(name, font=fnt)
+        text(d, margin + i * slot + (slot - tw) / 2, wy, name, fnt,
+             LED if i == 6 else DIM)
+    dy = wy + fsize + height // 36
+    text(d, margin, dy, "SA., DEZ. 12 2026", fnt, LED)
+    sy = dy + fsize + height // 22
+    sdw, sdh = dw // 3, dh // 3
+    text(d, margin, sy + max(0, (sdh - fsize) // 2), "STOPP", fnt, DIM)
     sx = width // 5
-    sx = two(d, sx, sy, dw // 3, dh // 3, 0)
-    colon(d, sx, sy, dw // 9, dh // 3)
-    sx += dw // 9
-    sx = two(d, sx, sy, dw // 3, dh // 3, 1)
-    colon(d, sx, sy, dw // 9, dh // 3)
-    sx += dw // 9
-    sx = two(d, sx, sy, dw // 3, dh // 3, 23)
-    d.text((sx, sy + dh // 3 - 10), ".45", fill=LED)
-    d.text((width * 9 // 16, sy + dh // 6), "RUNDE --:--:--", fill=DIM)
+    sx = two(d, sx, sy, sdw, sdh, 0)
+    colon(d, sx, sy, sdw // 3, sdh)
+    sx += sdw // 3
+    sx = two(d, sx, sy, sdw, sdh, 1)
+    colon(d, sx, sy, sdw // 3, sdh)
+    sx += sdw // 3
+    sx = two(d, sx, sy, sdw, sdh, 23)
+    text(d, sx, sy + sdh - fsize, ".45", fnt, LED)
+    text(d, width * 9 // 16, sy + max(0, (sdh - fsize) // 2),
+         "RUNDE --:--:--", fnt, DIM)
     by = height - height // 8
     bh = max(12, height // 13)
     bw = (width - 2 * margin) // 4
     for i, label in enumerate(["WECKER", "EIN/AUS", "START", "RUNDE"]):
         bx = margin + i * bw + 2
-        d.rectangle((bx, by, bx + bw - 4, by + bh), outline=DIM)
-        d.text((bx + bw // 2 - 3 * len(label), by + bh // 2 - 5), label, fill=LED)
+        d.rectangle((bx, by, bx + bw - 5, by + bh - 1), outline=DIM,
+                    fill=BTN)
+        d.line((bx + 1, by + 1, bx + bw - 6, by + 1), fill=HILITE)
+        d.line((bx + 1, by + 1, bx + 1, by + bh - 2), fill=HILITE)
+        d.line((bx + 1, by + bh - 2, bx + bw - 6, by + bh - 2),
+               fill=BLACK)
+        d.line((bx + bw - 6, by + 1, bx + bw - 6, by + bh - 2),
+               fill=BLACK)
+        tw = d.textlength(label, font=fnt)
+        text(d, bx + (bw - 4 - tw) / 2, by + max(0, (bh - fsize) // 2),
+             label, fnt, LED)
     img.save(path)
     print(path, img.size)
 

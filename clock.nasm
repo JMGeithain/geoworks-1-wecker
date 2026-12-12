@@ -3,11 +3,29 @@
 ; LED-Anzeige: schwarzer Grund, gruene 7-Segment-Ziffern, Wochentag, Datum.
 ; Kein Wetter, kein Akku, keine Nachrichten.
 ;
+; Texte (Status, Wochentage, Datum, STOPP/RUNDE, Schaltflaechen,
+; Einstell-/Alarmtexte, Hundertstel und Rundenzeit) zeichnet die
+; GeoWorks-Systemschrift Berkeley (Font-ID 0202h) ueber GrSetFont/
+; GrSetTextColor/GrDrawText. Nur die grosse Uhrzeit und die kleinen
+; Stoppuhr-Ziffern bleiben 7-Segment-Grafik (LED-Charakter, keine
+; Zitterbreiten durch Proportionalschrift). Die Punktgroesse haengt an
+; der Fenstergröße (siehe draw_all); Textbreiten werden mit einer
+; Zeichentabelle geschaetzt, weil das SDK keine Textbreiten-API belegt.
+; Umlaute/eszett kommen in den Texten nicht vor (Umschreibung, z. B.
+; MRZ fuer Maerz), daher kein Zeichensatz-Risiko.
+;
+; Flackern: Der Tick zeichnet nur geaenderte Bereiche neu
+; (Sekundenziffern/blinkender Doppelpunkt, bei Minutenwechsel die
+; Uhrziffern, Stoppuhr nur bei laufender Stoppuhr, Status/Datum/
+; Wochentag/Schaltflaechen nur bei Aenderung). Vollbild nur bei
+; Expose, Fenstergroessenwechsel und Bedienaktionen.
+;
 ; Zielprofil des SDK: Ensemble 1.2, Kernel 622.3, UI 693.0, CPU 8086.
 ; Nur die im SDK dokumentierten Kernel-Ordinale werden per KCALL benutzt:
 ;   149 GeodeGetProcessHandle, 169 ObjMessage, 184 TimerSleep,
-;   211/212 GrCreateState/GrDestroyState, 336 GrFillRect,
-;   355 GrSetAreaColor, 440 GrGetWinBounds, 446/447 GrBegin/EndUpdate,
+;   211/212 GrCreateState/GrDestroyState, 330 GrDrawText,
+;   336 GrFillRect, 355 GrSetAreaColor, 359 GrSetTextColor,
+;   366 GrSetFont, 440 GrGetWinBounds, 446/447 GrBegin/EndUpdate,
 ;   489 ObjCallSuperNoLock.
 ; Nicht im SDK belegt und daher als Annahme markiert (siehe README):
 ;   - Datum/Uhrzeit ueber DOS INT 21h AH=2Ah/2Ch (USE_DOS_TIME)
@@ -25,17 +43,31 @@
 %define USE_SPEAKER_BEEP 1
 %define MSG_CLOCK_TICK  0x0b00
 %define MF_FORCE_QUEUE  0x4000
+%define FONT_BERKELEY   0x0202
 
 ; Farben (Palettenindizes, wie im SDK-Beispiel: 0=schwarz, 2=gruen,
-; 10=hellgruen, 12=hellrot, 15=weiss)
+; 7=hellgrau, 8=dunkelgrau, 10=hellgruen, 12=hellrot, 15=weiss)
 %define COL_BLACK 0
-%define COL_DIM   2
+%define COL_GHOST 2             ; Rahmen / Doppelpunkt dunkel (gruen)
+%define COL_GHOSTSEG 8          ; Geister-8 (dunkelgrau, dezent)
+%define COL_DIMTXT 2
+%define COL_BTN   8             ; Schaltflaechen-Fuellung
+%define COL_HILITE 7            ; Schaltflaechen-Lichtkante
 %define COL_LED   10
 %define COL_ALARM 12
+%define COL_WHITE 15            ; Segment-Glanzkante
+
+; Teil-Neuzeichnung (Flags fuer redraw_partial)
+%define RD_CLOCK_SEC 1
+%define RD_CLOCK_ALL 2
+%define RD_STATUS    4
+%define RD_BUTTONS   8
+%define RD_WEEKDATE  16
+%define RD_SW_DIGITS 32
 
 ; Zustand im DGROUP. Das SDK erzeugt 256 Byte DGROUP, Prozessklasse bei
 ; 40h; das SDK-Beispiel benutzt 0E0h als Arbeitsbereich. Wir belegen
-; 0C0h..0FDh und lassen den Rest frei.
+; 0C0h..0FFh und lassen den Rest frei.
 %define ST_WIN      0xc0        ; dw Fensterhandle, 0 = keins
 %define ST_MODE     0xc2        ; db 0=normal, 1=Wecker stellen
 %define ST_AL_ON    0xc3        ; db Wecker ein
@@ -68,14 +100,16 @@
 %define ST_ELAPSED  0xec        ; dd aktuelle Stoppuhrzeit
 %define ST_TMP32    0xf0        ; dd Arbeitsbereich
 %define ST_TX       0xf4        ; dw Textcursor x
-%define ST_TY       0xf6        ; dw Textcursor y
+%define ST_TY       0xf6        ; dw Textcursor y (Oberkante der Zeile)
 %define ST_TCOL     0xf8        ; db Textfarbe
-%define ST_TSCALE   0xf9        ; db Textskalierung
+%define ST_DHL      0xf8        ; db Alias: Segment-Glanz an/aus (nur in draw_digit)
+%define ST_FSIZE    0xf9        ; db Berkeley-Punktgroesse
 %define ST_DVAL     0xfa        ; db Ziffernwert fuer draw_digit
-%define ST_DCOL     0xfb        ; db Ziffernfarbe
+%define ST_DCOL     0xfb        ; db Ziffernfarbe (in draw_digit: aktuelle Segmentfarbe)
 %define ST_SW_H     0xfc        ; db Stoppuhr-Anzeige Stunde
 %define ST_SW_M     0xfd        ; db Stoppuhr-Anzeige Minute
-; 0feh..0ffh frei
+%define ST_PREVPACK 0xfe        ; db zuletzt gezeichnet: Bit7=Klingeln, Bit0-5=Minute
+%define ST_PREVDAY  0xff        ; db zuletzt gezeichneter Tag
 
 G1_METHOD 0x0a01, app_open
 G1_METHOD 0x0a03, app_close
@@ -90,6 +124,15 @@ G1_METHOD MSG_CLOCK_TICK, clock_tick
 app_open:
  push es
  pop ds
+ ; Eintrittsregister sichern: ObjCallSuperNoLock braucht AX=0A01h
+ ; (Nachricht) unveraendert, wie in Johannes' laufender Schnecke-App.
+ ; update_time (DOS-Zeit) zerstoert AX - das war der stille Abbruch.
+ push ax
+ push cx
+ push dx
+ push bp
+ push si
+ push di
  cmp byte [ST_MAGIC],0xa5
  je .ready
  mov byte [ST_MAGIC],0xa5
@@ -107,6 +150,9 @@ app_open:
  mov byte [ST_POLL],0
  mov byte [ST_LAST_S],0xff
  mov byte [ST_BLINK],0
+ mov byte [ST_PREVPACK],0xff
+ mov byte [ST_PREVDAY],0xff
+ mov byte [ST_FSIZE],12
  mov word [ST_W],640
  mov word [ST_H],350
  xor ax,ax
@@ -120,6 +166,12 @@ app_open:
  mov [ST_ELAPSED+2],ax
 .ready:
  call update_time
+ pop di
+ pop si
+ pop bp
+ pop dx
+ pop cx
+ pop ax
  mov di,PROCESS_CLASS
  KCALL 489                       ; ObjCallSuperNoLock
  retf
@@ -168,44 +220,91 @@ view_exposed:
 ; ------------------------------------------------------------ Periodischer Tick
 ; Das SDK belegt keinen Timer-Start. Ersatz: Selbstnachricht an den eigenen
 ; Prozess, dazwischen TimerSleep. Siehe README, Abschnitt Annahmen.
+; Neu gezeichnet werden nur geaenderte Bereiche (Flags in BL).
 clock_tick:
- cmp byte [ST_POLL],0
- je .done
+ cmp byte [ST_POLL],1            ; 0=aus, 2=Tick laeuft schon (synchron
+ jne .done                       ; zugestellt, wie Schnecke-App abfangen)
  cmp word [ST_WIN],0
- je .done
+ je .stop
+ mov byte [ST_POLL],2
  call update_time
  call check_alarm
  call update_stopwatch
- ; Neu zeichnen bei Sekundenwechsel, laufender Stoppuhr oder Klingeln.
- cmp byte [ST_RING],0
- jne .redraw
- cmp byte [ST_SW_RUN],0
- jne .redraw
- mov al,[ST_SEC]
- cmp al,[ST_LAST_S]
- je .sleep
-.redraw:
+ xor bl,bl                       ; BL = Neuzeichnungs-Flags
  mov al,[ST_SEC]
  cmp al,[ST_LAST_S]
  je .same_second
  mov [ST_LAST_S],al
  xor byte [ST_BLINK],1
+ or bl,RD_CLOCK_SEC              ; Sekunden + blinkende Doppelpunkte
  cmp byte [ST_RING],0
  je .same_second
+ or bl,RD_CLOCK_ALL|RD_STATUS    ; Klingel-Blinken: Ziffern + Status
 %if USE_SPEAKER_BEEP
+ push bx
  call speaker_beep
+ pop bx
 %endif
 .same_second:
- call redraw_window
+ ; Klingeln begonnen/beendet? Dann Status, Schaltflaechen, Ziffernfarbe.
+ mov al,[ST_PREVPACK]
+ and al,0x80
+ xor ah,ah
+ cmp byte [ST_RING],0
+ je .ring_cmp
+ mov ah,0x80
+.ring_cmp:
+ cmp al,ah
+ je .ring_same
+ or bl,RD_CLOCK_ALL|RD_STATUS|RD_BUTTONS
+.ring_same:
+ ; Minute gewechselt? Dann HH:MM (und um Mitternacht Datum/Wochentag).
+ mov al,[ST_PREVPACK]
+ and al,0x3f
+ cmp al,[ST_MIN]
+ je .min_same
+ or bl,RD_CLOCK_ALL
+ cmp byte [ST_HOUR],0
+ jne .min_same
+ cmp byte [ST_MIN],0
+ jne .min_same
+ or bl,RD_WEEKDATE
+.min_same:
+ mov al,[ST_DAY]
+ cmp al,[ST_PREVDAY]
+ je .day_same
+ or bl,RD_WEEKDATE
+.day_same:
+ cmp byte [ST_SW_RUN],0          ; Stoppuhr nur, wenn sie laeuft
+ je .sw_same
+ or bl,RD_SW_DIGITS
+.sw_same:
+ ; Zuletzt-Gezeichnet-Stand fortschreiben
+ mov al,[ST_MIN]
+ cmp byte [ST_RING],0
+ je .pack
+ or al,0x80
+.pack:
+ mov [ST_PREVPACK],al
+ mov al,[ST_DAY]
+ mov [ST_PREVDAY],al
+ test bl,bl
+ jz .sleep
+ mov al,bl
+ call redraw_partial
 .sleep:
  mov ax,6                        ; ca. 0,1 s bei 60 Ticks/s (Annahme)
  KCALL 184                       ; TimerSleep
- cmp byte [ST_POLL],0
- je .done
+ cmp byte [ST_POLL],2            ; waehrend Sleep geschlossen?
+ jne .done
+ mov byte [ST_POLL],1
  cmp word [ST_WIN],0
- je .done
+ je .stop
  call queue_tick
 .done:
+ retf
+.stop:
+ mov byte [ST_POLL],0
  retf
 
 queue_tick:
@@ -219,7 +318,8 @@ queue_tick:
  KCALL 169                       ; ObjMessage
  ret
 
-redraw_window:
+; Vollbild neu zeichnen (Expose-Ersatz bei Bedienung/Groessenwechsel).
+redraw_full:
  cmp word [ST_WIN],0
  je .done
  mov di,[ST_WIN]
@@ -231,6 +331,65 @@ redraw_window:
 .done:
  ret
 
+; Nur Bereiche nach Flags in AL neu zeichnen. Hat sich die
+; Fenstergroesse geaendert, wird daraus ein Vollbild.
+redraw_partial:
+ cmp word [ST_WIN],0
+ je .done
+ push bp
+ mov bp,sp
+ push ax                         ; [bp-2] Flags
+ mov di,[ST_WIN]
+ KCALL 211                       ; GrCreateState -> DI
+ mov [ST_GSTATE],di
+ KCALL 440                       ; GrGetWinBounds -> AX,BX,CX,DX
+ sub cx,ax
+ sub dx,bx
+ cmp cx,[ST_W]
+ jne .full
+ cmp dx,[ST_H]
+ jne .full
+ test byte [bp-2],RD_STATUS
+ jz .no_status
+ call draw_status
+.no_status:
+ test byte [bp-2],RD_CLOCK_ALL
+ jz .no_clock_all
+ mov al,1
+ call draw_clock
+ jmp .clock_done
+.no_clock_all:
+ test byte [bp-2],RD_CLOCK_SEC
+ jz .clock_done
+ xor al,al
+ call draw_clock
+.clock_done:
+ test byte [bp-2],RD_WEEKDATE
+ jz .no_weekdate
+ call draw_weekday_date
+.no_weekdate:
+ test byte [bp-2],RD_SW_DIGITS
+ jz .no_sw
+ xor al,al
+ call draw_stopwatch
+.no_sw:
+ test byte [bp-2],RD_BUTTONS
+ jz .sections_done
+ call draw_buttons
+.sections_done:
+ mov di,[ST_GSTATE]
+ KCALL 212                       ; GrDestroyState
+ add sp,2
+ pop bp
+.done:
+ ret
+.full:
+ call draw_all
+ mov di,[ST_GSTATE]
+ KCALL 212                       ; GrDestroyState
+ add sp,2
+ pop bp
+ ret
 ; ------------------------------------------------------------------- Zeitbasis
 ; Annahme: DOS-Uhr. INT 21h AH=2Ch liefert CH=Std CL=Min DH=Sek DL=1/100,
 ; AH=2Ah liefert AL=Wochentag (0=So) CX=Jahr DH=Monat DL=Tag.
@@ -280,6 +439,12 @@ compute_now_cs:
  mul bx                          ; AX = high*100
  add ax,cx
  mov [ST_TMP32+2],ax
+ xor ah,ah
+ mov al,[ST_SEC]                 ; Sekunden fehlten hier (Stoppuhr sprang
+ mov bx,100                      ; sonst um Mitternacht zurueck)
+ mul bx
+ add [ST_TMP32],ax
+ adc word [ST_TMP32+2],0
  xor ah,ah
  mov al,[ST_CENTI]
  add [ST_TMP32],ax
@@ -637,7 +802,7 @@ kbd_char:
 .redraw:
  call update_time
  call update_stopwatch
- call redraw_window
+ call redraw_full
 .done:
  retf
 
@@ -667,7 +832,7 @@ start_select:
  call act_button
  call update_time
  call update_stopwatch
- call redraw_window
+ call redraw_full
 .done:
  pop bx
  retf
@@ -696,9 +861,10 @@ speaker_beep:
  ret
 
 ; ----------------------------------------------------------------- Zeichenbasis
-; Alle Zeichenroutinen: DI = GState, DS = DGROUP, BP/SI/DI bleiben erhalten,
-; AX/BX/CX/DX duerfen zerstoert werden.
-set_color:                        ; AL = Palettenindex
+; Alle Zeichenroutinen: DS = DGROUP, BP/SI/DI bleiben erhalten,
+; AX/BX/CX/DX duerfen zerstoert werden. Der GState wird bei jedem
+; Kernel-Aufruf frisch aus ST_GSTATE geladen.
+set_color:                        ; AL = Palettenindex (Flaechenfarbe)
  push ax
  push bx
  push cx
@@ -707,6 +873,7 @@ set_color:                        ; AL = Palettenindex
  push bp
  push di
  xor ah,ah
+ mov di,[ST_GSTATE]        ; GState-Handle frisch laden
  KCALL 355                       ; GrSetAreaColor
  pop di
  pop bp
@@ -723,6 +890,7 @@ fill_rect:                        ; AX=x BX=y CX=Breite DX=Hoehe, Farbe gesetzt
  push di
  add cx,ax                       ; CX = rechts
  add dx,bx                       ; DX = unten
+ mov di,[ST_GSTATE]        ; GState-Handle frisch laden
  KCALL 336                       ; GrFillRect
  pop di
  pop si
@@ -762,148 +930,213 @@ draw_frame:                       ; AX=x BX=y CX=Breite DX=Hoehe, Farbe gesetzt
  pop bp
  ret
 
-; Ein Zeichen an ST_TX/ST_TY, Farbe ST_TCOL, Skalierung ST_TSCALE.
-; Danach rueckt ST_TX um 6*Skalierung vor.
-text_char:                        ; AL = Zeichen (Grossbuchstaben/Ziffern)
- push bp
- mov bp,sp
- push ax                         ; [bp-2] Zeichen / Glyphenindex
- xor ax,ax
- push ax                     ; [bp-4] Zeile
- xor ax,ax
- push ax                     ; [bp-6] Spalte
- push si
- ; Glyphenindex bestimmen (Reihenfolge wie glyphs.inc)
- mov al,[bp-2]
+; Rand = max(6, W/20). Rueckgabe AX, zerstoert CX/DX.
+geom_margin:
+ mov ax,[ST_W]
+ mov cx,20
+ xor dx,dx
+ div cx
+ cmp ax,6
+ jae .ok
+ mov ax,6
+.ok:
+ ret
+
+; ------------------------------------------------------- Systemschrift Berkeley
+; ST_TX/ST_TY = linke obere Ecke der Textzeile, ST_TCOL = Farbe,
+; ST_FSIZE = Punktgroesse. GrDrawText bekommt TY unveraendert
+; (y = Oberkante der Glyphen, im DOSBox-Test geprueft).
+; Textbreiten schaetzt char_width_pct
+; (Prozent der Punktgroesse, an einer Serifenschrift orientiert),
+; weil die SDK-API keine Textbreiten-Abfrage belegt.
+set_text_font:                    ; Berkeley + Textfarbe setzen, Register bleiben
+ push ax
+ push cx
+ push dx
+ push di
+ mov di,[ST_GSTATE]
+ mov cx,FONT_BERKELEY
+ xor dh,dh
+ mov dl,[ST_FSIZE]
+ xor ah,ah                       ; kein Bruchteil
+ KCALL 366                       ; GrSetFont
+ xor ah,ah
+ mov al,[ST_TCOL]
+ mov di,[ST_GSTATE]
+ KCALL 359                       ; GrSetTextColor
+ pop di
+ pop dx
+ pop cx
+ pop ax
+ ret
+
+char_width_pct:                   ; AL = Zeichen -> AX = Breite in % der Punktgroesse
+ push bx
  cmp al,'A'
  jb .not_alpha
  cmp al,'Z'
  ja .not_alpha
  sub al,'A'
- jmp .index
+ xor bh,bh
+ mov bl,al
+ mov al,[cs:width_caps+bx]
+ xor ah,ah
+ pop bx
+ ret
 .not_alpha:
  cmp al,'0'
  jb .punct
  cmp al,'9'
  ja .punct
- sub al,'0'
- add al,26
- jmp .index
+ mov ax,50                       ; Ziffern tabellarisch
+ pop bx
+ ret
 .punct:
- cmp al,':'
- je .i37
+ cmp al,' '
+ je .w25
  cmp al,'.'
- je .i38
- cmp al,'-'
- je .i39
+ je .w25
+ cmp al,','
+ je .w25
+ cmp al,':'
+ je .w28
  cmp al,'/'
- je .i40
- cmp al,'+'
- je .i41
+ je .w28
+ cmp al,'-'
+ je .w33
  cmp al,'!'
- je .i42
+ je .w33
  cmp al,'('
- je .i43
+ je .w33
  cmp al,')'
- je .i44
+ je .w33
+ cmp al,'+'
+ je .w56
  cmp al,'<'
- je .i45
+ je .w56
  cmp al,'>'
- je .i46
+ je .w56
  cmp al,'='
- je .i47
- mov al,36                       ; Leerzeichen / unbekannt
- jmp .index
-.i37: mov al,37
- jmp .index
-.i38: mov al,38
- jmp .index
-.i39: mov al,39
- jmp .index
-.i40: mov al,40
- jmp .index
-.i41: mov al,41
- jmp .index
-.i42: mov al,42
- jmp .index
-.i43: mov al,43
- jmp .index
-.i44: mov al,44
- jmp .index
-.i45: mov al,45
- jmp .index
-.i46: mov al,46
- jmp .index
-.i47: mov al,47
-.index:
- mov [bp-2],al
- mov al,[ST_TCOL]
- call set_color
-.row:
- mov word [bp-6],0
-.column:
- ; Glyphenbyte holen: glyphs + Index*7 + Zeile
- xor ah,ah
- mov al,[bp-2]
- mov si,ax
- shl si,1
- shl si,1
- shl si,1
- sub si,ax                       ; Index*7
- add si,[bp-4]
- mov al,[cs:glyphs+si]
- ; Bitmaske 16 >> Spalte
- mov cx,[bp-6]
- mov ah,16
- shr ah,cl
- test al,ah
- jz .skip
- xor ah,ah
- mov al,[ST_TSCALE]
- mul word [bp-6]                ; AX = Spalte*Skalierung
- add ax,[ST_TX]
- push ax                         ; x
- xor ah,ah
- mov al,[ST_TSCALE]
- mul word [bp-4]                ; AX = Zeile*Skalierung
- mov bx,ax
- add bx,[ST_TY]                  ; BX = y
- pop ax                          ; AX = x
- xor ch,ch
- mov cl,[ST_TSCALE]              ; CX = Pixelbreite
- xor dh,dh
- mov dl,[ST_TSCALE]              ; DX = Pixelhoehe
- call fill_rect
-.skip:
- inc word [bp-6]
- cmp word [bp-6],5
- jb .column
- inc word [bp-4]
- cmp word [bp-4],7
- jb .row
- xor ah,ah
- mov al,[ST_TSCALE]
- mov cx,6
- mul cx
- add [ST_TX],ax
- pop si
- add sp,6
- pop bp
+ je .w56
+ mov ax,50
+ pop bx
+ ret
+.w25:
+ mov ax,25
+ pop bx
+ ret
+.w28:
+ mov ax,28
+ pop bx
+ ret
+.w33:
+ mov ax,33
+ pop bx
+ ret
+.w56:
+ mov ax,56
+ pop bx
  ret
 
-text_str:                         ; SI = ASCIIZ-Text im Codesegment
+; Geschaetzte Pixelbreite eines ASCIIZ-Textes im Codesegment.
+; SI = Text, Rueckgabe AX, SI/BX/CX/DX bleiben erhalten.
+text_width:
+ push bx
+ push cx
+ push dx
  push si
+ xor cx,cx                       ; Summe der Prozentbreiten
 .loop:
  mov al,[cs:si]
  test al,al
  jz .done
  inc si
- push si
- call text_char
- pop si
+ push cx
+ call char_width_pct
+ pop cx
+ add cx,ax
  jmp .loop
 .done:
+ mov ax,cx
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ mul bx                          ; AX = Prozent * Punktgroesse
+ mov bx,100
+ xor dx,dx
+ div bx                          ; AX = Pixel (Schaetzung)
+ mov cx,ax
+ mov bx,20
+ xor dx,dx
+ div bx
+ add ax,cx                       ; +5 % Korrektur
  pop si
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+text_str:                         ; SI = ASCIIZ-Text im Codesegment
+ push si
+ push di
+ call text_width
+ push ax                         ; [sp] geschaetzte Breite
+ call set_text_font
+ mov bx,[ST_TY]                  ; BX = Oberkante
+ mov ax,[ST_TX]
+ xor cx,cx                       ; CX=0: NUL-terminiert
+ mov di,[ST_GSTATE]
+ push ds
+ push cs
+ pop ds                          ; DS:SI = Text im Codesegment
+ KCALL 330                       ; GrDrawText
+ pop ds
+ pop ax
+ add [ST_TX],ax                  ; Cursor um Schaetzbreite vorruecken
+ pop di
+ pop si
+ ret
+
+text_char:                        ; AL = einzelnes Zeichen
+ push bp
+ mov bp,sp
+ xor ah,ah
+ push ax                         ; [bp-2] Zeichen + NUL auf dem Stack
+ push si
+ push di
+ call char_width_pct
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ mul bx
+ mov bx,100
+ xor dx,dx
+ div bx
+ push cx
+ mov cx,ax
+ push bx
+ mov bx,20
+ xor dx,dx
+ div bx
+ add ax,cx                       ; +5 % Korrektur wie text_width
+ pop bx
+ pop cx
+ push ax                         ; geschaetzte Breite
+ call set_text_font
+ mov bx,[ST_TY]
+ mov ax,[ST_TX]
+ xor cx,cx
+ lea si,[bp-2]
+ mov di,[ST_GSTATE]
+ push ds
+ push ss
+ pop ds                          ; DS:SI = Zeichen auf dem Stack
+ KCALL 330                       ; GrDrawText
+ pop ds
+ pop ax
+ add [ST_TX],ax
+ pop di
+ pop si
+ add sp,2
+ pop bp
  ret
 
 text_2digit:                      ; AL = 0..99
@@ -936,8 +1169,10 @@ text_year:                        ; AX = Jahr
  ret
 
 ; --------------------------------------------------------------- 7-Segment-LED
-; AX=x BX=y CX=Breite DX=Hoehe, ST_DVAL=Ziffer, ST_DCOL=Leuchtfarbe.
-; Nicht leuchtende Segmente erscheinen schwach (Geister-8 wie auf dem Foto).
+; Abgeschraegte Segmente (Hauptrechteck plus duennere Endkappen),
+; schmale Fugen, Geister-8 dunkelgruen, bei grossen Ziffern eine
+; 1-px-Glanzkante. AX=x BX=y CX=Breite DX=Hoehe, ST_DVAL=Ziffer,
+; ST_DCOL=Leuchtfarbe.
 draw_digit:
  push bp
  mov bp,sp
@@ -952,9 +1187,11 @@ draw_digit:
  xor ax,ax
  push ax                     ; [bp-14] halbe Hoehe
  xor ax,ax
- push ax                     ; [bp-16] halbe Dicke
+ push ax                     ; [bp-16] Fuge
+ xor ax,ax
+ push ax                     ; [bp-18] Leuchtfarbe (gerettet)
  mov ax,[bp-6]
- mov cx,6
+ mov cx,7
  xor dx,dx
  div cx
  cmp ax,2
@@ -962,16 +1199,27 @@ draw_digit:
  mov ax,2
 .thick:
  mov [bp-10],ax
- shr ax,1
- mov [bp-16],ax
  mov ax,[bp-8]
  shr ax,1
  mov [bp-14],ax
- mov al,COL_DIM
+ mov ax,[bp-10]
+ mov cx,4
+ xor dx,dx
+ div cx
+ mov [bp-16],ax                  ; Fuge = Dicke/4
+ mov al,[ST_DCOL]
+ mov [bp-18],al
+ ; Geister-8 dunkel
+ mov byte [ST_DCOL],COL_GHOSTSEG
+ mov byte [ST_DHL],0
+ mov al,COL_GHOSTSEG
  call set_color
  mov word [bp-12],0x7f
  call draw_segments
- mov al,[ST_DCOL]
+ ; Leuchtende Segmente mit Glanzkante
+ mov al,[bp-18]
+ mov [ST_DCOL],al
+ mov byte [ST_DHL],1
  call set_color
  xor bh,bh
  mov bl,[ST_DVAL]
@@ -983,22 +1231,27 @@ draw_digit:
  xor ah,ah
  mov [bp-12],ax
  call draw_segments
- add sp,16
+ mov al,[bp-18]
+ mov [ST_DCOL],al
+ add sp,18
  pop bp
  ret
 
 ; Segmente nach Maske [bp-12] im Rahmen von draw_digit zeichnen.
-; Segmentbits: a=1 b=2 c=4 d=8 e=16 f=32 g=64
+; Segmentbits: a=1 b=2 c=4 d=8 e=16 f=32 g=64. SI = Dicke fuer hseg/vseg.
 draw_segments:
+ push si
+ mov si,[bp-10]
  test word [bp-12],1             ; a oben
  jz .no_a
  mov ax,[bp-2]
  add ax,[bp-16]
  mov bx,[bp-4]
  mov cx,[bp-6]
- sub cx,[bp-10]
+ sub cx,[bp-16]
+ sub cx,[bp-16]
  mov dx,[bp-10]
- call fill_rect
+ call hseg
 .no_a:
  test word [bp-12],2             ; b oben rechts
  jz .no_b
@@ -1009,8 +1262,9 @@ draw_segments:
  add bx,[bp-16]
  mov cx,[bp-10]
  mov dx,[bp-14]
- sub dx,[bp-10]
- call fill_rect
+ sub dx,[bp-16]
+ sub dx,[bp-16]
+ call vseg
 .no_b:
  test word [bp-12],4             ; c unten rechts
  jz .no_c
@@ -1022,8 +1276,9 @@ draw_segments:
  add bx,[bp-16]
  mov cx,[bp-10]
  mov dx,[bp-14]
- sub dx,[bp-10]
- call fill_rect
+ sub dx,[bp-16]
+ sub dx,[bp-16]
+ call vseg
 .no_c:
  test word [bp-12],8             ; d unten
  jz .no_d
@@ -1033,9 +1288,10 @@ draw_segments:
  add bx,[bp-8]
  sub bx,[bp-10]
  mov cx,[bp-6]
- sub cx,[bp-10]
+ sub cx,[bp-16]
+ sub cx,[bp-16]
  mov dx,[bp-10]
- call fill_rect
+ call hseg
 .no_d:
  test word [bp-12],16            ; e unten links
  jz .no_e
@@ -1045,8 +1301,9 @@ draw_segments:
  add bx,[bp-16]
  mov cx,[bp-10]
  mov dx,[bp-14]
- sub dx,[bp-10]
- call fill_rect
+ sub dx,[bp-16]
+ sub dx,[bp-16]
+ call vseg
 .no_e:
  test word [bp-12],32            ; f oben links
  jz .no_f
@@ -1055,8 +1312,9 @@ draw_segments:
  add bx,[bp-16]
  mov cx,[bp-10]
  mov dx,[bp-14]
- sub dx,[bp-10]
- call fill_rect
+ sub dx,[bp-16]
+ sub dx,[bp-16]
+ call vseg
 .no_f:
  test word [bp-12],64            ; g Mitte
  jz .no_g
@@ -1064,15 +1322,194 @@ draw_segments:
  add ax,[bp-16]
  mov bx,[bp-4]
  add bx,[bp-14]
- sub bx,[bp-16]
+ mov cx,[bp-10]
+ shr cx,1
+ sub bx,cx
  mov cx,[bp-6]
- sub cx,[bp-10]
+ sub cx,[bp-16]
+ sub cx,[bp-16]
  mov dx,[bp-10]
- call fill_rect
+ call hseg
 .no_g:
+ pop si
  ret
 
-; Doppelpunkt: AX=x BX=y CX=Breite DX=Hoehe, Farbe ST_DCOL
+; Waagerechtes Segment mit abgeschraegten Enden.
+; AX=x BX=y CX=Breite DX=Dicke SI=Dicke, Farbe gesetzt (ST_DCOL).
+hseg:
+ push bp
+ mov bp,sp
+ push ax                         ; [bp-2] x
+ push bx                         ; [bp-4] y
+ push cx                         ; [bp-6] Breite
+ push dx                         ; [bp-8] Dicke
+ cmp dx,4
+ jb .plain
+ mov ax,[bp-6]
+ cmp ax,[bp-8]
+ jbe .plain
+ ; Hauptrechteck
+ mov ax,[bp-8]
+ shr ax,1
+ add ax,[bp-2]
+ mov bx,[bp-4]
+ mov cx,[bp-6]
+ sub cx,[bp-8]
+ mov dx,[bp-8]
+ call fill_rect
+ ; Endkappen (duenner, mittig)
+ mov ax,[bp-2]
+ mov bx,[bp-8]
+ mov cx,4
+ xor dx,dx
+ push ax
+ mov ax,bx
+ div cx
+ mov bx,ax                       ; Dicke/4
+ pop ax
+ add bx,[bp-4]
+ mov cx,[bp-8]
+ shr cx,1
+ mov dx,[bp-8]
+ mov ax,[bp-8]
+ shr ax,1
+ sub dx,ax                       ; Kappenhoehe = Dicke - Dicke/2
+ mov ax,[bp-2]
+ call fill_rect                  ; linke Kappe
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ mov cx,[bp-8]
+ shr cx,1
+ sub ax,cx
+ push ax
+ mov ax,[bp-8]
+ mov cx,4
+ xor dx,dx
+ div cx
+ mov bx,ax
+ add bx,[bp-4]
+ mov cx,[bp-8]
+ shr cx,1
+ mov dx,[bp-8]
+ mov ax,[bp-8]
+ shr ax,1
+ sub dx,ax
+ pop ax
+ call fill_rect                  ; rechte Kappe
+ ; Glanzkante oben (nur grosse, leuchtende Segmente)
+ cmp byte [ST_DHL],0
+ je .done
+ cmp word [bp-8],6
+ jb .done
+ mov al,COL_WHITE
+ call set_color
+ mov ax,[bp-8]
+ shr ax,1
+ add ax,[bp-2]
+ mov bx,[bp-4]
+ mov cx,[bp-6]
+ sub cx,[bp-8]
+ mov dx,1
+ call fill_rect
+ mov al,[ST_DCOL]
+ call set_color
+.done:
+ add sp,8
+ pop bp
+ ret
+.plain:
+ mov ax,[bp-2]
+ mov bx,[bp-4]
+ mov cx,[bp-6]
+ mov dx,[bp-8]
+ call fill_rect
+ add sp,8
+ pop bp
+ ret
+
+; Senkrechtes Segment mit abgeschraegten Enden.
+; AX=x BX=y CX=Dicke DX=Laenge SI=Dicke, Farbe gesetzt (ST_DCOL).
+vseg:
+ push bp
+ mov bp,sp
+ push ax                         ; [bp-2] x
+ push bx                         ; [bp-4] y
+ push cx                         ; [bp-6] Dicke
+ push dx                         ; [bp-8] Laenge
+ cmp cx,4
+ jb .plain
+ mov ax,[bp-8]
+ cmp ax,[bp-6]
+ jbe .plain
+ ; Hauptrechteck
+ mov ax,[bp-2]
+ mov bx,[bp-6]
+ shr bx,1
+ add bx,[bp-4]
+ mov cx,[bp-6]
+ mov dx,[bp-8]
+ sub dx,[bp-6]
+ call fill_rect
+ ; Endkappen (schmaler, mittig)
+ mov ax,[bp-6]
+ mov cx,4
+ xor dx,dx
+ div cx
+ add ax,[bp-2]                   ; x + Dicke/4
+ push ax
+ mov bx,[bp-4]
+ mov cx,[bp-6]
+ mov ax,[bp-6]
+ shr ax,1
+ sub cx,ax                       ; Kappenbreite = Dicke - Dicke/2
+ mov dx,[bp-6]
+ shr dx,1
+ pop ax
+ push ax
+ push bx
+ push cx
+ push dx
+ call fill_rect                  ; obere Kappe
+ pop dx
+ pop cx
+ pop bx
+ pop ax
+ add bx,[bp-8]
+ sub bx,dx
+ call fill_rect                  ; untere Kappe
+ ; Glanzkante links
+ cmp byte [ST_DHL],0
+ je .done
+ cmp word [bp-6],6
+ jb .done
+ mov al,COL_WHITE
+ call set_color
+ mov ax,[bp-2]
+ mov bx,[bp-6]
+ shr bx,1
+ add bx,[bp-4]
+ mov cx,1
+ mov dx,[bp-8]
+ sub dx,[bp-6]
+ call fill_rect
+ mov al,[ST_DCOL]
+ call set_color
+.done:
+ add sp,8
+ pop bp
+ ret
+.plain:
+ mov ax,[bp-2]
+ mov bx,[bp-4]
+ mov cx,[bp-6]
+ mov dx,[bp-8]
+ call fill_rect
+ add sp,8
+ pop bp
+ ret
+
+; Doppelpunkt: AX=x BX=y CX=Breite DX=Hoehe, Farbe ST_DCOL.
+; Punkte als Plusform (abgerundet wirkend) statt Quadrat.
 draw_colon:
  push bp
  mov bp,sp
@@ -1089,36 +1526,62 @@ draw_colon:
  mov ax,2
 .size:
  push ax                         ; [bp-10] Punktgroesse
- mov ax,[bp-2]
- mov cx,[bp-6]
- shr cx,1
- shr cx,1
- add ax,cx
+ ; oberer Punkt
+ mov ax,[bp-8]
+ mov cx,4
+ xor dx,dx
+ div cx
+ add ax,[bp-4]
+ push ax                         ; [bp-12] Punkt-y
+ call colon_dot
+ ; unterer Punkt
+ mov ax,[bp-8]
+ mov cx,4
+ xor dx,dx
+ div cx
  mov bx,[bp-8]
  shr bx,1
- shr bx,1
- add bx,[bp-4]
- mov cx,[bp-10]
- mov dx,[bp-10]
- call fill_rect
- mov ax,[bp-2]
- mov cx,[bp-6]
- shr cx,1
- shr cx,1
- add ax,cx
- mov bx,[bp-8]
- shr bx,1
- mov cx,[bp-8]
- shr cx,1
- shr cx,1
- add bx,cx
- add bx,[bp-4]
- sub bx,[bp-10]
- mov cx,[bp-10]
- mov dx,[bp-10]
- call fill_rect
- add sp,10
+ add ax,bx
+ add ax,[bp-4]
+ sub ax,[bp-10]
+ mov [bp-12],ax
+ call colon_dot
+ add sp,12
  pop bp
+ ret
+
+; Ein Doppelpunkt-Punkt im Rahmen von draw_colon ([bp-2/6/10/12]).
+colon_dot:
+ mov ax,[bp-6]
+ shr ax,1
+ shr ax,1
+ add ax,[bp-2]                   ; Punkt-x
+ push ax
+ cmp word [bp-10],5
+ jb .plain
+ ; Plusform: senkrechter und waagerechter Balken
+ inc ax
+ mov bx,[bp-12]
+ mov cx,[bp-10]
+ sub cx,2
+ mov dx,[bp-10]
+ call fill_rect
+ pop ax
+ push ax
+ mov bx,[bp-12]
+ inc bx
+ mov cx,[bp-10]
+ mov dx,[bp-10]
+ sub dx,2
+ call fill_rect
+ pop ax
+ ret
+.plain:
+ mov bx,[bp-12]
+ mov cx,[bp-10]
+ mov dx,[bp-10]
+ call fill_rect
+ pop ax
  ret
 
 ; Zweistellige LED-Zahl: AX=x BX=y CX=Ziffernbreite DX=Ziffernhoehe,
@@ -1166,317 +1629,369 @@ draw_2led:
  pop bp
  ret
 
-; ------------------------------------------------------------------ Gesamtbild
+; ------------------------------------------------------------------ Abschnitte
 ; Layout skaliert mit der Fenstergröße: alle Maße sind Anteile von
-; Breite/Hoehe. Kleines Fenster = kompakt, maximiert = große LED-Ziffern.
-; Ein echtes Vollbild ohne Fensterrahmen gibt der SDK-Adapter nicht her;
-; maximiertes Fenster ist der Vollbild-Modus (siehe README).
-draw_all:
+; Breite/Hoehe. Kleines Fenster = kompakt, maximiert = große LED-Ziffern
+; und groessere Berkeley-Schrift. Ein echtes Vollbild ohne Fensterrahmen
+; gibt der SDK-Adapter nicht her; maximiertes Fenster ist der
+; Vollbild-Modus (siehe README). Jeder Abschnitt loescht nur seine
+; eigene Flaeche, damit der Tick Teilbereiche neu zeichnen kann.
+
+; Ziffern-Geometrie: AX=Ziffernbreite BX=Ziffernhoehe CX=Ziffern-y
+geom_digits:
  push bp
  mov bp,sp
  xor ax,ax
- push ax                     ; [bp-2]  W
+ push ax                     ; [bp-2] dw
  xor ax,ax
- push ax                     ; [bp-4]  H
- xor ax,ax
- push ax                     ; [bp-6]  Rand
- xor ax,ax
- push ax                     ; [bp-8]  Ziffernbreite
- xor ax,ax
- push ax                     ; [bp-10] Ziffernhoehe
- xor ax,ax
- push ax                     ; [bp-12] Ziffern-y
- xor ax,ax
- push ax                     ; [bp-14] laufendes x
- xor ax,ax
- push ax                     ; [bp-16] Zaehler / Zwischenwert
- xor ax,ax
- push ax                     ; [bp-18] Zwischenwert
- xor ax,ax
- push ax                     ; [bp-20] Stoppuhr Sekunde/Hundertstel
- xor ax,ax
- push ax                     ; [bp-22] Schaltflaechen-y
- xor ax,ax
- push ax                     ; [bp-24] Schaltflaechenhoehe
- ; Fenstergröße holen (dokumentiertes Ordinal 440)
- mov di,[ST_GSTATE]
- KCALL 440                       ; GrGetWinBounds -> AX,BX,CX,DX
- sub cx,ax
- sub dx,bx
- cmp cx,160
- jb .fallback_w
- cmp cx,2048
- ja .fallback_w
- mov [bp-2],cx
- jmp .width_ok
-.fallback_w:
- mov word [bp-2],640
-.width_ok:
- cmp dx,100
- jb .fallback_h
- cmp dx,2048
- ja .fallback_h
- mov [bp-4],dx
- jmp .height_ok
-.fallback_h:
- mov word [bp-4],350
-.height_ok:
- mov ax,[bp-2]
- mov [ST_W],ax
- mov ax,[bp-4]
- mov [ST_H],ax
- ; Textskalierung 1..4 aus der Breite
- mov ax,[bp-2]
- mov cx,240
- xor dx,dx
- div cx
- cmp ax,1
- jae .scale_lo
- mov ax,1
-.scale_lo:
- cmp ax,4
- jbe .scale_hi
- mov ax,4
-.scale_hi:
- mov [ST_TSCALE],al
- ; Rand = W/20, mindestens 6
- mov ax,[bp-2]
- mov cx,20
- xor dx,dx
- div cx
- cmp ax,6
- jae .margin_ok
- mov ax,6
-.margin_ok:
- mov [bp-6],ax
- ; Ziffernbreite = W/9, Hoehe = min(H*36/100, Breite*2)
- mov ax,[bp-2]
+ push ax                     ; [bp-4] dh
+ mov ax,[ST_W]
  mov cx,9
  xor dx,dx
  div cx
- mov [bp-8],ax
- mov ax,[bp-4]
+ mov [bp-2],ax                   ; dw = W/9
+ mov ax,[ST_H]
  mov cx,36
  mul cx
  mov cx,100
+ xor dx,dx
  div cx                          ; AX = H*36/100
- mov [bp-10],ax
- mov ax,[bp-8]
+ mov [bp-4],ax
+ mov ax,[bp-2]
  shl ax,1
- cmp ax,[bp-10]
+ cmp ax,[bp-4]
  jae .dh_ok
- mov [bp-10],ax
+ mov [bp-4],ax                   ; dh = min(H*36/100, 2*dw)
 .dh_ok:
- mov ax,[bp-4]
+ mov ax,[ST_H]
  mov cx,7
  xor dx,dx
  div cx
- mov [bp-12],ax                  ; Ziffern-y = H/7
- ; Hintergrund schwarz
- mov al,COL_BLACK
- call set_color
+ mov cx,ax                       ; digit_y = H/7
+ mov ax,[bp-2]
+ mov bx,[bp-4]
+ add sp,4
+ pop bp
+ ret
+
+; Leuchtfarbe der Uhrziffern (Klingeln: blinkend rot/gruen)
+set_digit_color:
+ mov byte [ST_DCOL],COL_LED
+ cmp byte [ST_RING],0
+ je .done
+ cmp byte [ST_BLINK],0
+ jne .done
+ mov byte [ST_DCOL],COL_ALARM
+.done:
+ ret
+
+; Doppelpunktfarbe (blinkt im Sekundentakt, Klingeln wie Ziffern)
+set_colon_color:
+ mov byte [ST_DCOL],COL_LED
+ test byte [ST_SEC],1
+ jz .blink_ok
+ mov byte [ST_DCOL],COL_GHOST
+.blink_ok:
+ cmp byte [ST_RING],0
+ je .done
+ cmp byte [ST_BLINK],0
+ jne .done
+ mov byte [ST_DCOL],COL_ALARM
+.done:
+ ret
+
+; Grosse Uhr HH:MM:SS, Sekunden kleiner (wie auf dem Foto).
+; AL=1: alle Ziffern, AL=0: nur Doppelpunkte + Sekunden.
+draw_clock:
+ push bp
+ mov bp,sp
+ push ax                     ; [bp-2] Modus (AL, vor xor sichern)
  xor ax,ax
- xor bx,bx
- mov cx,[bp-2]
- mov dx,[bp-4]
- call fill_rect
- ; Schwacher Rahmen
- mov al,COL_DIM
- call set_color
- mov ax,[bp-6]
- shr ax,1
- mov bx,ax
- mov cx,[bp-2]
- sub cx,ax
- sub cx,ax
- mov dx,[bp-4]
- sub dx,bx
- sub dx,bx
- call draw_frame
- ; Statuszeile oben links
- call draw_status
- ; ---- Große Uhr HH:MM:SS, Sekunden kleiner (wie auf dem Foto)
- ; Gesamtbreite: 4*dw + 2*dw_s + 2*colon + 7*gap, dw_s=dw*3/5,
- ; colon=dw/3, gap=dw/6
- mov ax,[bp-8]
- mov cx,4
- mul cx
- mov [bp-16],ax
- mov ax,[bp-8]
+ push ax                     ; [bp-4] dw
+ xor ax,ax
+ push ax                     ; [bp-6] dh
+ xor ax,ax
+ push ax                     ; [bp-8] digit_y
+ xor ax,ax
+ push ax                     ; [bp-10] dw_s
+ xor ax,ax
+ push ax                     ; [bp-12] dh_s
+ xor ax,ax
+ push ax                     ; [bp-14] Doppelpunktbreite
+ xor ax,ax
+ push ax                     ; [bp-16] Abstand
+ xor ax,ax
+ push ax                     ; [bp-18] Start-x
+ xor ax,ax
+ push ax                     ; [bp-20] x Doppelpunkt 1
+ xor ax,ax
+ push ax                     ; [bp-22] x Minuten
+ xor ax,ax
+ push ax                     ; [bp-24] x Doppelpunkt 2
+ xor ax,ax
+ push ax                     ; [bp-26] x Sekunden
+ xor ax,ax
+ push ax                     ; [bp-28] End-x
+ xor ax,ax
+ push ax                     ; [bp-30] Sekunden-y
+ call geom_digits
+ mov [bp-4],ax
+ mov [bp-6],bx
+ mov [bp-8],cx
+ mov ax,[bp-4]
  mov cx,3
  mul cx
  mov cx,5
- div cx                          ; AX = dw_s
- mov [bp-18],ax
- shl ax,1
- add [bp-16],ax
- mov ax,[bp-8]
+ xor dx,dx
+ div cx
+ mov [bp-10],ax                  ; dw_s = dw*3/5
+ mov ax,[bp-6]
+ mov cx,3
+ mul cx
+ mov cx,5
+ xor dx,dx
+ div cx
+ mov [bp-12],ax                  ; dh_s = dh*3/5
+ mov ax,[bp-4]
  mov cx,3
  xor dx,dx
- div cx                          ; AX = colon
- push ax                         ; [bp-26] Doppelpunktbreite
- shl ax,1
- add [bp-16],ax
- mov ax,[bp-8]
+ div cx
+ mov [bp-14],ax                  ; Doppelpunkt = dw/3
+ mov ax,[bp-4]
  mov cx,6
  xor dx,dx
- div cx                          ; AX = gap
- push ax                         ; [bp-28] Abstand
- mov cx,7
- mul cx
- add [bp-16],ax
- mov ax,[bp-2]
- sub ax,[bp-16]
+ div cx
+ mov [bp-16],ax                  ; Abstand = dw/6
+ ; x-Positionen relativ zum Start (Ziffernpaar = 2*dw + Abstand)
+ mov ax,[bp-4]
+ shl ax,1
+ add ax,[bp-16]
+ add ax,[bp-16]
+ mov [bp-20],ax                  ; Doppelpunkt 1
+ add ax,[bp-14]
+ add ax,[bp-16]
+ mov [bp-22],ax                  ; Minuten
+ mov cx,[bp-4]
+ shl cx,1
+ add cx,[bp-16]
+ add cx,[bp-16]
+ add ax,cx
+ mov [bp-24],ax                  ; Doppelpunkt 2
+ add ax,[bp-14]
+ add ax,[bp-16]
+ mov [bp-26],ax                  ; Sekunden
+ mov cx,[bp-10]
+ shl cx,1
+ push ax
+ mov ax,[bp-10]
+ mov cx,6
+ xor dx,dx
+ div cx                          ; AX = dw_s/6
+ mov cx,ax
+ pop ax
+ add ax,[bp-10]
+ add ax,[bp-10]
+ add ax,cx
+ mov [bp-28],ax                  ; Gesamtbreite (relativ)
+ mov ax,[ST_W]
+ sub ax,[bp-28]
  shr ax,1
- mov [bp-14],ax                  ; Start-x zentriert
- ; Ziffernfarbe: beim Klingeln blinkend rot/gruen
- mov byte [ST_DCOL],COL_LED
- cmp byte [ST_RING],0
- je .digit_color
- cmp byte [ST_BLINK],0
- jne .digit_color
- mov byte [ST_DCOL],COL_ALARM
-.digit_color:
+ mov [bp-18],ax                  ; Start-x zentriert
+ add [bp-20],ax
+ add [bp-22],ax
+ add [bp-24],ax
+ add [bp-26],ax
+ add [bp-28],ax                  ; End-x absolut
+ mov ax,[bp-8]
+ add ax,[bp-6]
+ sub ax,[bp-12]
+ mov [bp-30],ax                  ; Sekunden untenbuendig
+ ; Flaeche loeschen: alles oder nur Doppelpunkt-/Sekundenbereiche
+ mov al,COL_BLACK
+ call set_color
+ cmp byte [bp-2],0
+ je .clear_sec
+ mov ax,[bp-18]
+ sub ax,2
+ mov bx,[bp-8]
+ dec bx
+ mov cx,[bp-28]
+ sub cx,[bp-18]
+ add cx,4
+ mov dx,[bp-6]
+ add dx,2
+ call fill_rect
+ jmp .draw
+.clear_sec:
+ mov ax,[bp-20]
+ dec ax
+ mov bx,[bp-8]
+ dec bx
+ mov cx,[bp-14]
+ add cx,2
+ mov dx,[bp-6]
+ add dx,2
+ call fill_rect                  ; Doppelpunkt 1
+ mov ax,[bp-24]
+ dec ax
+ mov bx,[bp-8]
+ dec bx
+ mov cx,[bp-28]
+ sub cx,[bp-24]
+ add cx,2
+ mov dx,[bp-6]
+ add dx,2
+ call fill_rect                  ; Doppelpunkt 2 + Sekunden
+.draw:
+ cmp byte [bp-2],0
+ je .colon1
+ call set_digit_color
  mov al,[ST_HOUR]
  mov [ST_DVAL],al
- mov ax,[bp-14]
- mov bx,[bp-12]
- mov cx,[bp-8]
- mov dx,[bp-10]
+ mov ax,[bp-18]
+ mov bx,[bp-8]
+ mov cx,[bp-4]
+ mov dx,[bp-6]
  call draw_2led
- add ax,[bp-28]
- mov [bp-14],ax
- ; Doppelpunkt blinkt im Sekundentakt
- mov byte [ST_DCOL],COL_LED
- test byte [ST_SEC],1
- jz .colon1
- mov byte [ST_DCOL],COL_DIM
 .colon1:
- cmp byte [ST_RING],0
- je .colon1_draw
- cmp byte [ST_BLINK],0
- jne .colon1_draw
- mov byte [ST_DCOL],COL_ALARM
-.colon1_draw:
- mov ax,[bp-14]
- mov bx,[bp-12]
- mov cx,[bp-26]
- mov dx,[bp-10]
+ call set_colon_color
+ mov ax,[bp-20]
+ mov bx,[bp-8]
+ mov cx,[bp-14]
+ mov dx,[bp-6]
  call draw_colon
- mov ax,[bp-14]
- add ax,[bp-26]
- add ax,[bp-28]
- mov [bp-14],ax
- mov byte [ST_DCOL],COL_LED
- cmp byte [ST_RING],0
- je .min_color
- cmp byte [ST_BLINK],0
- jne .min_color
- mov byte [ST_DCOL],COL_ALARM
-.min_color:
+ cmp byte [bp-2],0
+ je .colon2
+ call set_digit_color
  mov al,[ST_MIN]
  mov [ST_DVAL],al
- mov ax,[bp-14]
- mov bx,[bp-12]
- mov cx,[bp-8]
- mov dx,[bp-10]
+ mov ax,[bp-22]
+ mov bx,[bp-8]
+ mov cx,[bp-4]
+ mov dx,[bp-6]
  call draw_2led
- add ax,[bp-28]
- mov [bp-14],ax
- ; Sekunden kleiner, untenbuendig
- mov ax,[bp-10]
- mov cx,3
- mul cx
- mov cx,5
- div cx                          ; AX = Sekundenhoehe
- push ax                         ; [bp-30]
- mov bx,[bp-12]
- add bx,[bp-10]
- sub bx,ax
- push bx                         ; [bp-32] Sekunden-y
- mov byte [ST_DCOL],COL_LED
- test byte [ST_SEC],1
- jz .colon2
- mov byte [ST_DCOL],COL_DIM
 .colon2:
- mov ax,[bp-14]
- mov bx,[bp-32]
- mov cx,[bp-26]
- mov dx,[bp-30]
+ call set_colon_color
+ mov ax,[bp-24]
+ mov bx,[bp-30]
+ mov cx,[bp-14]
+ mov dx,[bp-12]
  call draw_colon
- mov ax,[bp-14]
- add ax,[bp-26]
- add ax,[bp-28]
- mov [bp-14],ax
- mov byte [ST_DCOL],COL_LED
+ call set_digit_color
  mov al,[ST_SEC]
  mov [ST_DVAL],al
- mov ax,[bp-14]
- mov bx,[bp-32]
- mov cx,[bp-18]
- mov dx,[bp-30]
+ mov ax,[bp-26]
+ mov bx,[bp-30]
+ mov cx,[bp-10]
+ mov dx,[bp-12]
  call draw_2led
- add sp,8                        ; [bp-26]..[bp-32] freigeben
- ; ---- Wochentagsreihe SO. MO. DI. MI. DO. FR. SA.
- mov ax,[bp-4]
+ add sp,30
+ pop bp
+ ret
+
+; Wochentagsreihe SO. MO. DI. MI. DO. FR. SA. und Datum darunter,
+; in Berkeley-Schrift. Aktueller Tag hell, uebrige dunkelgruen.
+draw_weekday_date:
+ push bp
+ mov bp,sp
+ xor ax,ax
+ push ax                     ; [bp-2] Rand
+ xor ax,ax
+ push ax                     ; [bp-4] Wochentag-y
+ xor ax,ax
+ push ax                     ; [bp-6] Datum-y
+ xor ax,ax
+ push ax                     ; [bp-8] Feldweite
+ xor ax,ax
+ push ax                     ; [bp-10] Zaehler
+ call geom_margin
+ mov [bp-2],ax
+ call geom_digits                ; BX=dh, CX=digit_y
+ mov ax,cx
+ add ax,bx
+ mov [bp-4],ax
+ mov ax,[ST_H]
  mov cx,28
  xor dx,dx
  div cx
- add ax,[bp-12]
- add ax,[bp-10]
- mov [bp-14],ax                  ; y der Wochentagsreihe
- mov [ST_TY],ax
+ add [bp-4],ax                   ; Wochentag-y = digit_y+dh+H/28
+ mov ax,[bp-4]
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ add ax,bx
+ mov [bp-6],ax
+ mov ax,[ST_H]
+ mov cx,36
+ xor dx,dx
+ div cx
+ add [bp-6],ax                   ; Datum-y = Wochentag-y+Schrift+H/36
+ ; Band loeschen
+ mov al,COL_BLACK
+ call set_color
  mov ax,[bp-2]
- sub ax,[bp-6]
- sub ax,[bp-6]
+ sub ax,2
+ mov bx,[bp-4]
+ sub bx,2
+ mov cx,[ST_W]
+ sub cx,[bp-2]
+ sub cx,[bp-2]
+ add cx,4
+ mov dx,[bp-6]
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ add dx,bx
+ add dx,2
+ sub dx,[bp-4]
+ add dx,2
+ mov bx,[bp-4]
+ sub bx,2
+ call fill_rect
+ ; Wochentage zentriert in sieben Feldern
+ mov ax,[ST_W]
+ sub ax,[bp-2]
+ sub ax,[bp-2]
  mov cx,7
  xor dx,dx
  div cx
- mov [bp-16],ax                  ; Feldweite
- mov word [bp-18],0              ; Zaehler 0..6
+ mov [bp-8],ax
+ mov word [bp-10],0
 .weekday_loop:
- mov ax,[bp-16]
- mul word [bp-18]
- add ax,[bp-6]
- mov cx,ax
- xor ah,ah
- mov al,[ST_TSCALE]
- mov bx,18
- mul bx                          ; AX = Textbreite 3 Zeichen
- mov bx,[bp-16]
+ mov si,[bp-10]
+ shl si,1
+ shl si,1
+ add si,weekday_names
+ call text_width                 ; AX = geschaetzte Breite
+ mov bx,[bp-8]
  sub bx,ax
+ jnc .center_ok
+ xor bx,bx
+.center_ok:
  shr bx,1
- add cx,bx
- mov [ST_TX],cx
- mov byte [ST_TCOL],COL_DIM
- mov al,[bp-18]
+ mov ax,[bp-8]
+ mul word [bp-10]
+ add ax,[bp-2]
+ add ax,bx
+ mov [ST_TX],ax
+ mov ax,[bp-4]
+ mov [ST_TY],ax
+ mov byte [ST_TCOL],COL_DIMTXT
+ mov al,[bp-10]
  cmp al,[ST_DOW]
  jne .weekday_color
  mov byte [ST_TCOL],COL_LED
 .weekday_color:
- mov si,[bp-18]
+ mov si,[bp-10]
  shl si,1
  shl si,1
  add si,weekday_names
  call text_str
- inc word [bp-18]
- cmp word [bp-18],7
+ inc word [bp-10]
+ cmp word [bp-10],7
  jb .weekday_loop
- ; ---- Datum links: SA., DEZ. 12 2026
- xor ah,ah
- mov al,[ST_TSCALE]
- mov cx,7
- mul cx
- add ax,[bp-14]
- mov [bp-14],ax
- mov ax,[bp-4]
- mov cx,36
- xor dx,dx
- div cx
- add [bp-14],ax
- mov ax,[bp-14]
- mov [ST_TY],ax
+ ; Datum links: SA., DEZ. 12 2026
  mov ax,[bp-6]
+ mov [ST_TY],ax
+ mov ax,[bp-2]
  mov [ST_TX],ax
  mov byte [ST_TCOL],COL_LED
  xor bh,bh
@@ -1515,155 +2030,226 @@ draw_all:
  call text_char
  mov ax,[ST_YEAR]
  call text_year
- ; ---- Stoppuhr-Zeile
- xor ah,ah
- mov al,[ST_TSCALE]
- mov cx,7
- mul cx
- add ax,[bp-14]
- mov [bp-14],ax
- mov ax,[bp-4]
+ add sp,10
+ pop bp
+ ret
+
+; Stoppuhr-Zeile: Beschriftung STOPP, kleine LED-Ziffern HH:MM:SS
+; plus Hundertstel in Berkeley, Rundenzeit rechts als Berkeley-Text.
+; AL=1: ganze Zeile, AL=0: nur Ziffern + Hundertstel (Tick).
+draw_stopwatch:
+ push bp
+ mov bp,sp
+ push ax                     ; [bp-2] Modus (AL, vor xor sichern)
+ xor ax,ax
+ push ax                     ; [bp-4] Rand
+ xor ax,ax
+ push ax                     ; [bp-6] Stoppuhr-y
+ xor ax,ax
+ push ax                     ; [bp-8] kleine Ziffernbreite
+ xor ax,ax
+ push ax                     ; [bp-10] kleine Ziffernhoehe
+ xor ax,ax
+ push ax                     ; [bp-12] laufendes x
+ xor ax,ax
+ push ax                     ; [bp-14] Rundenzeit-x
+ xor ax,ax
+ push ax                     ; [bp-16] Sekunde/Hundertstel
+ call geom_margin
+ mov [bp-4],ax
+ call geom_digits                ; AX=dw BX=dh CX=digit_y
+ push ax
+ mov ax,cx
+ add ax,bx
+ mov [bp-6],ax
+ mov ax,[ST_H]
+ mov cx,28
+ xor dx,dx
+ div cx
+ add [bp-6],ax
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ add [bp-6],bx
+ mov ax,[ST_H]
+ mov cx,36
+ xor dx,dx
+ div cx
+ add [bp-6],ax
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ add [bp-6],bx
+ mov ax,[ST_H]
  mov cx,22
  xor dx,dx
  div cx
- add [bp-14],ax                  ; y der Stoppuhr-Ziffern
+ add [bp-6],ax                   ; Stoppuhr-y (unter dem Datum)
+ pop ax
+ mov cx,3
+ xor dx,dx
+ div cx
+ mov [bp-8],ax                   ; kleine Breite = dw/3
+ mov ax,[bp-6]
+ push ax
+ call geom_digits                ; BX=dh erneut
+ mov ax,bx
+ mov cx,3
+ xor dx,dx
+ div cx
+ mov [bp-10],ax                  ; kleine Hoehe = dh/3
+ pop ax
+ mov ax,[ST_W]
+ mov cx,9
+ mul cx
+ mov cx,16
+ xor dx,dx
+ div cx
+ mov [bp-14],ax                  ; Rundenzeit-x = W*9/16
  call update_stopwatch           ; AL=Sekunde AH=Hundertstel
- mov [bp-20],ax
+ mov [bp-16],ax
+ ; Flaeche loeschen
+ mov al,COL_BLACK
+ call set_color
+ cmp byte [bp-2],0
+ je .clear_digits
+ mov ax,[bp-4]
+ sub ax,2
+ mov bx,[bp-6]
+ sub bx,2
+ mov cx,[ST_W]
+ sub cx,[bp-4]
+ sub cx,[bp-4]
+ add cx,4
+ mov dx,[bp-10]
+ add dx,4
+ call fill_rect
+ jmp .label
+.clear_digits:
+ mov ax,[ST_W]
+ mov cx,5
+ xor dx,dx
+ div cx
+ sub ax,2
+ push ax
+ mov bx,[bp-6]
+ dec bx
+ mov cx,[bp-14]
+ pop ax
+ push ax
+ sub cx,ax
+ sub cx,4
+ mov dx,[bp-10]
+ add dx,2
+ pop ax
+ call fill_rect
+ jmp .digits
+.label:
+ ; Beschriftung STOPP links, vertikal zentriert
+ mov ax,[bp-10]
+ xor bh,bh
+ mov bl,[ST_FSIZE]
+ sub ax,bx
+ jnc .label_y
+ xor ax,ax
+.label_y:
+ shr ax,1
+ add ax,[bp-6]
+ mov [ST_TY],ax
+ mov ax,[bp-4]
+ mov [ST_TX],ax
+ mov byte [ST_TCOL],COL_DIMTXT
+ cmp byte [ST_SW_RUN],0
+ je .label_color
+ mov byte [ST_TCOL],COL_LED
+.label_color:
+ mov si,str_stopp
+ call text_str
+.digits:
+ mov byte [ST_DCOL],COL_LED
+ mov ax,[ST_W]
+ mov cx,5
+ xor dx,dx
+ div cx
+ mov [bp-12],ax                  ; Ziffern ab W/5
+ mov al,[ST_SW_H]
+ mov [ST_DVAL],al
+ mov ax,[bp-12]
+ mov bx,[bp-6]
+ mov cx,[bp-8]
+ mov dx,[bp-10]
+ call draw_2led
+ mov [bp-12],ax
  mov ax,[bp-8]
  mov cx,3
  xor dx,dx
  div cx
- mov [bp-16],ax                  ; kleine Ziffernbreite = dw/3
- mov ax,[bp-10]
- mov cx,3
- xor dx,dx
- div cx
- mov [bp-18],ax                  ; kleine Ziffernhoehe = dh/3
- ; Beschriftung STOPP links, vertikal zentriert
- mov ax,[bp-18]
- xor bh,bh
- mov bl,[ST_TSCALE]
- mov cx,7
- push ax
- mov ax,bx
- mul cx
- mov bx,ax
- pop ax
- sub ax,bx
- shr ax,1
- add ax,[bp-14]
- mov [ST_TY],ax
- mov ax,[bp-6]
- mov [ST_TX],ax
- mov byte [ST_TCOL],COL_DIM
- cmp byte [ST_SW_RUN],0
- je .sw_label_color
- mov byte [ST_TCOL],COL_LED
-.sw_label_color:
- mov si,str_stopp
- call text_str
- ; Kleine LED-Ziffern HH:MM:SS ab W/5
- mov byte [ST_DCOL],COL_LED
- mov ax,[bp-2]
- mov cx,5
- xor dx,dx
- div cx
- mov [bp-22],ax                  ; laufendes x (Schaltflaechen spaeter neu)
- mov al,[ST_SW_H]
- mov [ST_DVAL],al
- mov ax,[bp-22]
- mov bx,[bp-14]
- mov cx,[bp-16]
- mov dx,[bp-18]
- call draw_2led
- mov [bp-22],ax
- mov ax,[bp-16]
- mov cx,3
- xor dx,dx
- div cx
  push ax                         ; kleine Doppelpunktbreite
- mov ax,[bp-22]
- mov bx,[bp-14]
+ mov ax,[bp-12]
+ mov bx,[bp-6]
  pop cx
  push cx
- mov dx,[bp-18]
+ mov dx,[bp-10]
  call draw_colon
  pop ax
- add [bp-22],ax
+ add [bp-12],ax
  mov al,[ST_SW_M]
  mov [ST_DVAL],al
- mov ax,[bp-22]
- mov bx,[bp-14]
- mov cx,[bp-16]
- mov dx,[bp-18]
+ mov ax,[bp-12]
+ mov bx,[bp-6]
+ mov cx,[bp-8]
+ mov dx,[bp-10]
  call draw_2led
- mov [bp-22],ax
- mov ax,[bp-16]
+ mov [bp-12],ax
+ mov ax,[bp-8]
  mov cx,3
  xor dx,dx
  div cx
  push ax
- mov ax,[bp-22]
- mov bx,[bp-14]
+ mov ax,[bp-12]
+ mov bx,[bp-6]
  pop cx
  push cx
- mov dx,[bp-18]
+ mov dx,[bp-10]
  call draw_colon
  pop ax
- add [bp-22],ax
- mov al,[bp-20]                  ; Stoppuhr-Sekunde
+ add [bp-12],ax
+ mov al,[bp-16]                  ; Stoppuhr-Sekunde
  mov [ST_DVAL],al
- mov ax,[bp-22]
- mov bx,[bp-14]
- mov cx,[bp-16]
- mov dx,[bp-18]
+ mov ax,[bp-12]
+ mov bx,[bp-6]
+ mov cx,[bp-8]
+ mov dx,[bp-10]
  call draw_2led
- mov [bp-22],ax
- ; Hundertstel als Text .cc untenbuendig
- mov ax,[bp-14]
- add ax,[bp-18]
+ mov [bp-12],ax
+ ; Hundertstel als Berkeley-Text .cc, untenbuendig
+ mov ax,[bp-6]
+ add ax,[bp-10]
  xor bh,bh
- mov bl,[ST_TSCALE]
- mov cx,7
- push ax
- mov ax,bx
- mul cx
- mov bx,ax
- pop ax
+ mov bl,[ST_FSIZE]
  sub ax,bx
  mov [ST_TY],ax
- mov ax,[bp-22]
+ mov ax,[bp-12]
  mov [ST_TX],ax
  mov byte [ST_TCOL],COL_LED
  mov al,'.'
  call text_char
- mov al,[bp-19]                  ; Hundertstel (High-Byte von [bp-20])
+ mov al,[bp-15]                  ; Hundertstel (High-Byte von [bp-16])
  call text_2digit
- ; Rundenzeit rechts als Text
- mov ax,[bp-2]
- mov cx,9
- mul cx
- mov cx,16
- div cx                          ; AX = W*9/16
- mov [ST_TX],ax
+ cmp byte [bp-2],0
+ je .done
+ ; Rundenzeit rechts
  mov ax,[bp-14]
- mov cx,[bp-18]
+ mov [ST_TX],ax
+ mov ax,[bp-10]
  xor bh,bh
- mov bl,[ST_TSCALE]
- push ax
- push cx
- mov ax,bx
- mov cx,7
- mul cx
- mov bx,ax
- pop cx
- pop ax
- mov dx,cx
- sub dx,bx
- shr dx,1
- add ax,dx
+ mov bl,[ST_FSIZE]
+ sub ax,bx
+ jnc .lap_y
+ xor ax,ax
+.lap_y:
+ shr ax,1
+ add ax,[bp-6]
  mov [ST_TY],ax
- mov byte [ST_TCOL],COL_DIM
+ mov byte [ST_TCOL],COL_DIMTXT
  mov si,str_runde
  call text_str
  cmp byte [ST_LAP_OK],0
@@ -1695,19 +2281,17 @@ draw_all:
  pop bx
  mov al,bh
  call text_2digit                ; Hundertstel
- jmp .buttons
+ jmp .done
 .lap_none:
  mov si,str_lap_none
  call text_str
-.buttons:
- call draw_buttons
- add sp,24
+.done:
+ add sp,16
  pop bp
  ret
 
 ; Statuszeile oben links: KEIN WECKER / WECKER HH:MM EIN /
 ; WECKER STELLEN HH:MM (Feld unterstrichen) / WECKER! beim Klingeln.
-; Benutzt ST_W/ST_H/ST_TSCALE aus draw_all.
 draw_status:
  push bp
  mov bp,sp
@@ -1715,19 +2299,39 @@ draw_status:
  push ax                     ; [bp-2] x vor Stunde
  xor ax,ax
  push ax                     ; [bp-4] x vor Minute
+ xor ax,ax
+ push ax                     ; [bp-6] Rand
+ call geom_margin
+ mov [bp-6],ax
+ ; Statusband loeschen (nur diese Zeile)
+ mov al,COL_BLACK
+ call set_color
+ mov ax,[ST_H]
+ mov cx,24
+ xor dx,dx
+ div cx
+ cmp ax,2
+ jae .band_y
+ mov ax,2
+.band_y:
+ sub ax,2
+ mov bx,ax
+ mov ax,[bp-6]
+ sub ax,2
+ mov cx,[ST_W]
+ sub cx,[bp-6]
+ sub cx,[bp-6]
+ add cx,4
+ xor dh,dh
+ mov dl,[ST_FSIZE]
+ add dx,7
+ call fill_rect
  mov ax,[ST_H]
  mov cx,24
  xor dx,dx
  div cx
  mov [ST_TY],ax
- mov ax,[ST_W]
- mov cx,20
- xor dx,dx
- div cx
- cmp ax,6
- jae .margin_ok
- mov ax,6
-.margin_ok:
+ mov ax,[bp-6]
  mov [ST_TX],ax
  cmp byte [ST_RING],0
  je .not_ringing
@@ -1757,7 +2361,7 @@ draw_status:
  call text_str
  jmp .done
 .off:
- mov byte [ST_TCOL],COL_DIM
+ mov byte [ST_TCOL],COL_DIMTXT
  mov si,str_kein_wecker
  call text_str
  jmp .done
@@ -1767,7 +2371,7 @@ draw_status:
  call text_str
  mov ax,[ST_TX]
  mov [bp-2],ax
- mov byte [ST_TCOL],COL_DIM
+ mov byte [ST_TCOL],COL_DIMTXT
  cmp byte [ST_FIELD],0
  jne .hour_color
  mov byte [ST_TCOL],COL_LED
@@ -1779,14 +2383,14 @@ draw_status:
  call text_char
  mov ax,[ST_TX]
  mov [bp-4],ax
- mov byte [ST_TCOL],COL_DIM
+ mov byte [ST_TCOL],COL_DIMTXT
  cmp byte [ST_FIELD],1
  jne .min_color
  mov byte [ST_TCOL],COL_LED
 .min_color:
  mov al,[ST_AL_M]
  call text_2digit
- ; Unterstrich unter dem gewaehlten Feld
+ ; Unterstrich unter dem gewaehlten Feld (2 Ziffern = Punktgroesse)
  mov al,COL_LED
  call set_color
  mov ax,[bp-2]
@@ -1796,48 +2400,31 @@ draw_status:
 .underline_x:
  mov bx,[ST_TY]
  xor ch,ch
- mov cl,[ST_TSCALE]
- mov dx,cx
- shl cx,1
- shl cx,1
- shl cx,1
- sub cx,dx                       ; 7*Skalierung
+ mov cl,[ST_FSIZE]
  add bx,cx
  inc bx
  xor ch,ch
- mov cl,[ST_TSCALE]
- shl cx,1
- shl cx,1
- shl cx,1
- shl cx,1
- sub cx,dx
- sub cx,dx
- sub cx,dx
- sub cx,dx                       ; 12*Skalierung = 2 Zeichen
+ mov cl,[ST_FSIZE]
  mov dx,2
  call fill_rect
- ; Hinweis oben rechts
- xor ah,ah
- mov al,[ST_TSCALE]
- mov cx,42
- mul cx                          ; 7 Zeichen * 6 * Skalierung
+ ; Hinweis oben rechts, rechtsbuendig
+ mov si,str_edit_hint
+ call text_width
  mov bx,[ST_W]
- sub bx,ax
- mov ax,[ST_W]
- mov cx,20
- xor dx,dx
- div cx
+ sub bx,[bp-6]
  sub bx,ax
  mov [ST_TX],bx
- mov byte [ST_TCOL],COL_DIM
+ mov byte [ST_TCOL],COL_DIMTXT
  mov si,str_edit_hint
  call text_str
 .done:
- add sp,4
+ add sp,6
  pop bp
  ret
 
-; Vier Schaltflaechen im unteren Achtel. Beschriftung je nach Zustand:
+; Vier Schaltflaechen im unteren Achtel, mit Fuellung, Lichtkante oben/
+; links und Schatten unten/rechts (GeoWorks-1.x-Anmutung).
+; Beschriftung je nach Zustand:
 ; normal:  WECKER | EIN/AUS | START/STOPP | RUNDE
 ; stellen: -      | +       | STD/MIN     | FERTIG
 ; klingelt:+5 MIN | AUS     | AUS         | AUS
@@ -1856,14 +2443,7 @@ draw_buttons:
  push ax                     ; [bp-10] Zaehler
  xor ax,ax
  push ax                     ; [bp-12] Feld-x
- mov ax,[ST_W]
- mov cx,20
- xor dx,dx
- div cx
- cmp ax,6
- jae .margin_ok
- mov ax,6
-.margin_ok:
+ call geom_margin
  mov [bp-2],ax
  mov ax,[ST_W]
  sub ax,[bp-2]
@@ -1888,6 +2468,20 @@ draw_buttons:
  mov ax,12
 .height_ok:
  mov [bp-8],ax
+ ; Schaltflaechenband loeschen
+ mov al,COL_BLACK
+ call set_color
+ mov ax,[bp-2]
+ sub ax,2
+ mov bx,[bp-6]
+ sub bx,2
+ mov cx,[ST_W]
+ sub cx,[bp-2]
+ sub cx,[bp-2]
+ add cx,4
+ mov dx,[bp-8]
+ add dx,4
+ call fill_rect
  mov word [bp-10],0
 .loop:
  mov ax,[bp-4]
@@ -1895,7 +2489,8 @@ draw_buttons:
  add ax,[bp-2]
  add ax,2
  mov [bp-12],ax
- mov al,COL_DIM
+ ; Aussenrahmen dunkelgruen
+ mov al,COL_GHOST
  call set_color
  mov ax,[bp-12]
  mov bx,[bp-6]
@@ -1903,25 +2498,63 @@ draw_buttons:
  sub cx,4
  mov dx,[bp-8]
  call draw_frame
- ; Beschriftung holen und zentrieren
+ ; Fuellung dunkelgrau
+ mov al,COL_BTN
+ call set_color
+ mov ax,[bp-12]
+ inc ax
+ mov bx,[bp-6]
+ inc bx
+ mov cx,[bp-4]
+ sub cx,6
+ mov dx,[bp-8]
+ sub dx,2
+ call fill_rect
+ ; Lichtkante oben und links
+ mov al,COL_HILITE
+ call set_color
+ mov ax,[bp-12]
+ inc ax
+ mov bx,[bp-6]
+ inc bx
+ mov cx,[bp-4]
+ sub cx,6
+ mov dx,1
+ call fill_rect
+ mov ax,[bp-12]
+ inc ax
+ mov bx,[bp-6]
+ inc bx
+ mov cx,1
+ mov dx,[bp-8]
+ sub dx,2
+ call fill_rect
+ ; Schatten unten und rechts
+ mov al,COL_BLACK
+ call set_color
+ mov ax,[bp-12]
+ inc ax
+ mov bx,[bp-6]
+ add bx,[bp-8]
+ sub bx,2
+ mov cx,[bp-4]
+ sub cx,6
+ mov dx,1
+ call fill_rect
+ mov ax,[bp-12]
+ add ax,[bp-4]
+ sub ax,6
+ mov bx,[bp-6]
+ inc bx
+ mov cx,1
+ mov dx,[bp-8]
+ sub dx,2
+ call fill_rect
+ ; Beschriftung in Berkeley, zentriert
  mov al,[bp-10]
  call button_label               ; SI = Text
  push si
- xor cx,cx
-.strlen:
- mov al,[cs:si]
- test al,al
- jz .strlen_done
- inc si
- inc cx
- jmp .strlen
-.strlen_done:
- mov ax,cx
- xor bh,bh
- mov bl,[ST_TSCALE]
- mul bx
- mov cx,6
- mul cx                          ; AX = Textbreite
+ call text_width                 ; AX = geschaetzte Breite
  mov bx,[bp-4]
  sub bx,4
  sub bx,ax
@@ -1933,13 +2566,7 @@ draw_buttons:
  mov [ST_TX],bx
  mov ax,[bp-8]
  xor bh,bh
- mov bl,[ST_TSCALE]
- push ax
- mov ax,bx
- mov cx,7
- mul cx
- mov bx,ax
- pop ax
+ mov bl,[ST_FSIZE]
  sub ax,bx
  jnc .ty_ok
  xor ax,ax
@@ -1987,8 +2614,137 @@ button_label:
  pop bx
  ret
 
+; ------------------------------------------------------------------ Gesamtbild
+draw_all:
+ push bp
+ mov bp,sp
+ xor ax,ax
+ push ax                     ; [bp-2] W
+ xor ax,ax
+ push ax                     ; [bp-4] H
+ xor ax,ax
+ push ax                     ; [bp-6] Rand
+ ; Fenstergröße holen (dokumentiertes Ordinal 440)
+ mov di,[ST_GSTATE]
+ KCALL 440                       ; GrGetWinBounds -> AX,BX,CX,DX
+ sub cx,ax
+ sub dx,bx
+ cmp cx,160
+ jb .fallback_w
+ cmp cx,2048
+ ja .fallback_w
+ mov [bp-2],cx
+ jmp .width_ok
+.fallback_w:
+ mov word [bp-2],640
+.width_ok:
+ cmp dx,100
+ jb .fallback_h
+ cmp dx,2048
+ ja .fallback_h
+ mov [bp-4],dx
+ jmp .height_ok
+.fallback_h:
+ mov word [bp-4],350
+.height_ok:
+ mov ax,[bp-2]
+ mov [ST_W],ax
+ mov ax,[bp-4]
+ mov [ST_H],ax
+ ; Berkeley-Punktgroesse an Fenster koppeln: min(W/40, H/16), 9..22.
+ ; Klein (320x180) 9 pt, Standard (640x350) 16 pt, maximiert groesser.
+ mov ax,[bp-2]
+ mov cx,40
+ xor dx,dx
+ div cx
+ push ax
+ mov ax,[bp-4]
+ mov cx,16
+ xor dx,dx
+ div cx
+ pop cx
+ cmp ax,cx
+ jbe .fsize_min
+ mov ax,cx
+.fsize_min:
+ cmp ax,9
+ jae .fsize_lo
+ mov ax,9
+.fsize_lo:
+ cmp ax,22
+ jbe .fsize_hi
+ mov ax,22
+.fsize_hi:
+ mov [ST_FSIZE],al
+ call geom_margin
+ mov [bp-6],ax
+ ; Hintergrund schwarz
+ mov al,COL_BLACK
+ call set_color
+ xor ax,ax
+ xor bx,bx
+ mov cx,[bp-2]
+ mov dx,[bp-4]
+ call fill_rect
+ ; Doppelrahmen: aussen dunkelgruen, innen dunkelgrau
+ mov al,COL_GHOST
+ call set_color
+ mov ax,[bp-6]
+ shr ax,1
+ mov bx,ax
+ mov cx,[bp-2]
+ sub cx,ax
+ sub cx,ax
+ mov dx,[bp-4]
+ sub dx,bx
+ sub dx,bx
+ push ax
+ push bx
+ push cx
+ push dx
+ call draw_frame
+ pop dx
+ pop cx
+ pop bx
+ pop ax
+ mov al,COL_BTN
+ call set_color
+ add ax,2
+ add bx,2
+ sub cx,4
+ sub dx,4
+ call draw_frame
+ ; Abschnitte
+ call draw_status
+ mov al,1
+ call draw_clock
+ call draw_weekday_date
+ mov al,1
+ call draw_stopwatch
+ call draw_buttons
+ ; Zuletzt-Gezeichnet-Stand fuer den Tick fortschreiben
+ mov al,[ST_SEC]
+ mov [ST_LAST_S],al
+ mov al,[ST_MIN]
+ cmp byte [ST_RING],0
+ je .pack
+ or al,0x80
+.pack:
+ mov [ST_PREVPACK],al
+ mov al,[ST_DAY]
+ mov [ST_PREVDAY],al
+ add sp,6
+ pop bp
+ ret
+
 ; ----------------------------------------------------------------------- Daten
 seg_table: db 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f
+; Geschaetzte Berkeley-Zeichenbreiten A-Z in Prozent der Punktgroesse
+; (Serifenschrift, fuer Zentrierung und Cursor-Vorschub; das SDK
+; belegt keine Textbreiten-Abfrage).
+width_caps:
+ db 67,67,72,72,61,56,72,72,33,39,67,61,89
+ db 72,72,56,72,67,67,61,72,67,94,67,67,61
 weekday_names:
  db "SO.",0
  db "MO.",0
@@ -2038,58 +2794,4 @@ str_btn_stdmin: db "STD/MIN",0
 str_btn_fertig: db "FERTIG",0
 str_btn_snooze: db "+5 MIN",0
 str_btn_aus:    db "AUS",0
-
-; Eigene 5x7-Zeichen (erzeugt mit tools/gen_font.py, hier eingebettet,
-; damit der Build keine zusaetzlichen Include-Pfade braucht)
-; Erzeugt von tools/gen_font.py - eigene 5x7-Zeichen, nicht von Hand aendern.
-; Reihenfolge: A-Z 0-9 Leerzeichen : . - / + ! ( ) < > =
-glyphs:
- db 14,17,17,31,17,17,17 ; A
- db 30,17,17,30,17,17,30 ; B
- db 14,17,16,16,16,17,14 ; C
- db 28,18,17,17,17,18,28 ; D
- db 31,16,16,30,16,16,31 ; E
- db 31,16,16,30,16,16,16 ; F
- db 14,17,16,23,17,17,15 ; G
- db 17,17,17,31,17,17,17 ; H
- db 14,4,4,4,4,4,14 ; I
- db 7,2,2,2,2,18,12 ; J
- db 17,18,20,24,20,18,17 ; K
- db 16,16,16,16,16,16,31 ; L
- db 17,27,21,21,17,17,17 ; M
- db 17,25,21,19,17,17,17 ; N
- db 14,17,17,17,17,17,14 ; O
- db 30,17,17,30,16,16,16 ; P
- db 14,17,17,17,21,18,13 ; Q
- db 30,17,17,30,20,18,17 ; R
- db 15,16,16,14,1,1,30 ; S
- db 31,4,4,4,4,4,4 ; T
- db 17,17,17,17,17,17,14 ; U
- db 17,17,17,17,17,10,4 ; V
- db 17,17,17,21,21,21,10 ; W
- db 17,10,4,4,4,10,17 ; X
- db 17,10,4,4,4,4,4 ; Y
- db 31,1,2,4,8,16,31 ; Z
- db 14,17,19,21,25,17,14 ; 0
- db 4,12,4,4,4,4,14 ; 1
- db 14,17,1,6,8,16,31 ; 2
- db 31,2,4,2,1,17,14 ; 3
- db 2,6,10,18,31,2,2 ; 4
- db 31,16,30,1,1,17,14 ; 5
- db 6,8,16,30,17,17,14 ; 6
- db 31,1,2,4,8,8,8 ; 7
- db 14,17,17,14,17,17,14 ; 8
- db 14,17,17,15,1,2,12 ; 9
- db 0,0,0,0,0,0,0 ; space
- db 0,4,4,0,4,4,0 ; :
- db 0,0,0,0,0,6,6 ; .
- db 0,0,0,14,0,0,0 ; -
- db 1,2,2,4,8,8,16 ; /
- db 0,4,4,14,4,4,0 ; +
- db 4,4,4,4,4,0,4 ; !
- db 2,4,8,8,8,4,2 ; (
- db 8,4,2,2,2,4,8 ; )
- db 2,4,8,16,8,4,2 ; <
- db 8,4,2,1,2,4,8 ; >
- db 0,0,31,0,31,0,0 ; =
 G1_FINISH

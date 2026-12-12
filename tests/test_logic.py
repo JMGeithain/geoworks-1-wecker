@@ -47,9 +47,30 @@ def snooze(hour, minute):
     return hour, minute
 
 
+# Geschaetzte Berkeley-Zeichenbreiten in Prozent der Punktgroesse,
+# wie width_caps/char_width_pct in clock.nasm.
+WIDTH_CAPS = [67, 67, 72, 72, 61, 56, 72, 72, 33, 39, 67, 61, 89,
+              72, 72, 56, 72, 67, 67, 61, 72, 67, 94, 67, 67, 61]
+WIDTH_PUNCT = {" ": 25, ".": 25, ",": 25, ":": 28, "/": 28, "-": 33,
+               "!": 33, "(": 33, ")": 33, "+": 56, "<": 56, ">": 56,
+               "=": 56}
+
+
+def text_width(text, fsize):
+    total = 0
+    for ch in text:
+        if "A" <= ch <= "Z":
+            total += WIDTH_CAPS[ord(ch) - 65]
+        elif ch.isdigit():
+            total += 50
+        else:
+            total += WIDTH_PUNCT.get(ch, 50)
+    return total * fsize // 100
+
+
 def layout(width, height):
-    """Spiegelt die Maßformeln aus draw_all."""
-    tscale = max(1, min(4, width // 240))
+    """Spiegelt die Maßformeln aus draw_all/geom_digits."""
+    tscale = max(9, min(22, min(width // 40, height // 16)))  # Punktgroesse
     margin = max(6, width // 20)
     dw = width // 9
     dh = min(height * 36 // 100, dw * 2)
@@ -117,7 +138,77 @@ class LogicTest(unittest.TestCase):
         small = layout(320, 180)
         large = layout(1024, 768)
         self.assertLess(small[2], large[2])   # Ziffern wachsen mit dem Fenster
-        self.assertLess(small[0], large[0])   # Textskalierung ebenfalls
+        self.assertLess(small[0], large[0])   # Punktgroesse ebenfalls
+        self.assertEqual(layout(320, 180)[0], 9)
+        self.assertEqual(layout(640, 350)[0], 16)
+        self.assertEqual(layout(800, 600)[0], 20)
+        self.assertEqual(layout(1024, 768)[0], 22)
+
+    def test_berkeley_text_fits(self):
+        # Status, Schaltflaechen und Wochentage passen in ihre Felder.
+        for width, height in [(320, 180), (640, 350), (800, 600),
+                              (1024, 768)]:
+            fsize, margin, dw, dh, total = layout(width, height)
+            self.assertLess(text_width("WECKER STELLEN 07:00", fsize),
+                            width - 2 * margin)
+            self.assertLess(text_width("KEIN WECKER", fsize),
+                            width - 2 * margin)
+            button_w = (width - 2 * margin) // 4 - 4
+            for label in ["WECKER", "EIN/AUS", "START", "STOPP", "RUNDE",
+                          "STD/MIN", "FERTIG", "+5 MIN"]:
+                self.assertLess(text_width(label, fsize), button_w,
+                                f"{label} zu breit bei {width}x{height}")
+            slot = (width - 2 * margin) // 7
+            self.assertLess(text_width("SO.", fsize), slot)
+            # Stoppuhr-Ziffern + Hundertstel bleiben vor der Rundenzeit
+            sw_end = width // 5 + 6 * (dw // 3) + 2 * (dw // 9) \
+                + text_width(".45", fsize)
+            self.assertLess(sw_end, width * 9 // 16)
+
+    def test_tick_partial_redraw_flags(self):
+        # Modell der Flag-Logik in clock_tick.
+        RD_SEC, RD_ALL, RD_STATUS, RD_BUTTONS, RD_WEEK, RD_SW = \
+            1, 2, 4, 8, 16, 32
+
+        def flags(sec_changed, ring, ring_changed, min_changed,
+                  hour, minute, day_changed, sw_run):
+            f = 0
+            if sec_changed:
+                f |= RD_SEC
+                if ring:
+                    f |= RD_ALL | RD_STATUS
+            if ring_changed:
+                f |= RD_ALL | RD_STATUS | RD_BUTTONS
+            if min_changed:
+                f |= RD_ALL
+                if hour == 0 and minute == 0:
+                    f |= RD_WEEK
+            if day_changed:
+                f |= RD_WEEK
+            if sw_run:
+                f |= RD_SW
+            return f
+
+        # Ruhiger Tick ohne Aenderung: gar nichts neu zeichnen
+        self.assertEqual(flags(False, False, False, False, 12, 30,
+                               False, False), 0)
+        # Normaler Sekundenwechsel: nur Sekunden/Doppelpunkte
+        self.assertEqual(flags(True, False, False, False, 12, 30,
+                               False, False), RD_SEC)
+        # Minutenwechsel: Uhrziffern, aber kein Status/Datum
+        self.assertEqual(flags(True, False, False, True, 12, 31,
+                               False, False), RD_SEC | RD_ALL)
+        # Mitternacht: zusaetzlich Wochentag/Datum
+        self.assertEqual(flags(True, False, False, True, 0, 0,
+                               True, False),
+                         RD_SEC | RD_ALL | RD_WEEK)
+        # Klingelbeginn: Status + Schaltflaechen + Ziffern
+        self.assertEqual(flags(True, True, True, True, 7, 0,
+                               False, False),
+                         RD_SEC | RD_ALL | RD_STATUS | RD_BUTTONS)
+        # Laufende Stoppuhr: nur ihre Ziffern (plus ggf. Sekunde)
+        self.assertEqual(flags(False, False, False, False, 12, 30,
+                               False, True), RD_SW)
 
 
 if __name__ == "__main__":
