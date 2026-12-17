@@ -209,3 +209,45 @@ mit Hervorhebung an der Anzeigeposition (SA. vorletzte).
 Getestete Datei: `g1clock.geo`, 11396 Byte, SHA256
 `940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`.
 Kein GitHub-Upload.
+
+## Update 17.12.2026 – Tasten-Entprellung (Basebox)
+
+Entprellung wie GeoWecker eingebaut: dieselbe Taste innerhalb von
+35 Hundertsteln nur einmal annehmen (`ST_LASTKEY` 0A8h,
+`ST_LASTKEY_CS` 0AAh, Prüfung am Kopf von `kbd_char`). Alle Tasten:
+`W`/`E`/Leertaste/`R`/`Z`/`S` plus Stellmodus
+`+`/`-`/`H`/`M`/Tab/Eingabe/Esc. Anzeige/Berkeley/deutsches
+Datum/Woche ab MO. unverändert, Icon/Vorschau Hash-gleich.
+
+Getestete Datei: `g1clock.geo`, 11476 Byte, SHA256
+`1705d9f32bc085e5f6b6f6787a0aa013b1ac04b9244247ccdbb6bc1fcb575b54`,
+SDK-Build `perl sdk.pl build --project ../geoworks-clock`
+(NASM 3.02), Inspect ohne Warnungen. Host-Tests: 13 OK (inkl.
+Entprell-Modell), Quellcheck OK (215 Labels, DGROUP 0A8h..0FFh).
+
+Basebox, eigene Testkopie GeoWorks 1.2.8 deutsch, SVGA 800×600,
+Screenshots `~/workspace/clock-test/shots/`:
+
+- [x] Start über GeoManager-Icon („Uhr Wecker Stop…“, 11.476 Byte
+      in der Statuszeile), Berkeley, MO.–SO., deutsches Datum
+- [x] `E` genau einmal: EIN, zweites `E` AUS (Kontrolle alte Datei:
+      `E` schaltete doppelt zurück auf `KEIN WECKER`)
+- [x] Leertaste genau einmal: Stoppuhr läuft, zweites Mal Stopp
+      (alte Datei: Start+Stopp in einem Druck)
+- [x] `R` Runde (00:00:04.23), `Z` Reset (deutsches Layout:
+      Automation sendet Y für Z)
+- [x] `W` Stellmodus genau einmal, `+` 07→08 und Minute 00→01 je
+      ein Schritt, `-` zurück, Tab/`H`/`M` Feldwechsel,
+      Eingabe und Esc beenden das Stellen je einmal
+- [x] Maus: EIN/AUS, START, RUNDE; Fokus-Klick in die Fensterfläche
+- [x] Klein und maximiert ohne Überlagerung, kein sichtbares
+      Flackern, Minimieren/Wiederherstellen
+- [x] Schließen (Alt+F4), Neustart über Icon, Vorgabe
+      `KEIN WECKER` 07:00, `E` wieder genau einmal
+- [x] Mitternacht 23:59 → 00:00, Datum/Wochentag wechseln korrekt
+- [ ] Klingeln/`S`: Wecker 00:08/00:09/00:11 löste in Basebox
+      nicht aus; mit der alten Datei (00:14) ebenfalls nicht –
+      vorbestehend, kein Rückschritt. `S` nur Quelle/Host-Test.
+- [ ] Johannes' Retest auf seinem System (inkl. Klingeln/`S`)
+
+Kein GitHub-Upload. `native_runtime_tested` bleibt `false`.

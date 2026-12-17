@@ -58,8 +58,8 @@ for name, value in re.findall(r"%define\s+(ST_\w+)\s+0x([0-9a-fA-F]+)", src):
     offsets[name] = int(value, 16)
 if offsets:
     lo, hi = min(offsets.values()), max(offsets.values())
-    if lo < 0xC0 or hi > 0xFF:
-        errors.append(f"DGROUP-Belegung {lo:#x}..{hi:#x} außerhalb 0C0h..0FFh")
+    if lo < 0xA8 or hi > 0xFF:
+        errors.append(f"DGROUP-Belegung {lo:#x}..{hi:#x} außerhalb 0A8h..0FFh")
 
 # Nur dokumentierte Kernel-Ordinale?
 documented = {149, 169, 184, 211, 212, 330, 336, 355, 359, 366, 440, 446, 447, 489}
@@ -79,6 +79,16 @@ if "glyphs:" in src:
 # Teil-Neuzeichnung im Tick statt Vollbild?
 if "redraw_partial" not in src or "RD_CLOCK_SEC" not in src:
     errors.append("Teil-Neuzeichnung (redraw_partial) fehlt")
+# Tasten-Entprellung wie GeoWecker: gleiche Taste < 35 Hundertstel
+# (Druck+Loslassen liefern beide ein Zeichen) nur einmal annehmen.
+for needle in ("%define ST_LASTKEY  0xa8", "%define ST_LASTKEY_CS 0xaa",
+               "cmp bl,[ST_LASTKEY]", "cmp ax,35",
+               "mov byte [ST_LASTKEY],0"):
+    if needle not in src:
+        errors.append(f"Entprellung fehlt: {needle!r}")
+kbd = src.split("\nkbd_char:")[1].split("\nstart_select:")[0]
+if kbd.index("cmp ax,35") > kbd.index("cmp byte [ST_RING],0"):
+    errors.append("Entprellung steht nicht vor der Tasten-Auswertung")
 
 if errors:
     print("\n".join(errors))

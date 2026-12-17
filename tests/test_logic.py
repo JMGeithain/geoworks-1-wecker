@@ -232,5 +232,30 @@ class LogicTest(unittest.TestCase):
         self.assertIn("SA., 12. DEZ. 2026", src)
 
 
+    def test_key_debounce(self):
+        # Modell der Entprellung in kbd_char (wie GeoWecker): GeoWorks
+        # liefert Druck und Loslassen beide als Zeichen; dieselbe
+        # Taste innerhalb von 35 Hundertsteln nur einmal annehmen.
+        last = [0, 0]  # Taste, Zeitpunkt (Hundertstel)
+
+        def accept(key, now_cs):
+            if key == last[0]:
+                diff = now_cs - last[1]
+                if 0 <= diff < 35:
+                    return False
+            last[0], last[1] = key, now_cs
+            return True
+
+        for key in "WE RZ S".replace(" ", ""):
+            self.assertTrue(accept(key, 1000))    # Druck
+            self.assertFalse(accept(key, 1010))   # Loslass-Echo
+            self.assertTrue(accept(key, 1035))    # Grenze: wieder frei
+            self.assertTrue(accept("X", 1040))    # andere Taste sofort
+        # Stellmodus-Tasten ebenso
+        for key in ["+", "-", "H", "M", "\t", "\r", "\x1b"]:
+            self.assertTrue(accept(key, 2000))
+            self.assertFalse(accept(key, 2005))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

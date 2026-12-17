@@ -67,7 +67,10 @@
 
 ; Zustand im DGROUP. Das SDK erzeugt 256 Byte DGROUP, Prozessklasse bei
 ; 40h; das SDK-Beispiel benutzt 0E0h als Arbeitsbereich. Wir belegen
-; 0C0h..0FFh und lassen den Rest frei.
+; 0C0h..0FFh plus 0A8h..0ADh fuer die Tasten-Entprellung (wie GeoWecker)
+; und lassen den Rest frei.
+%define ST_LASTKEY  0xa8        ; db letzte angenommene Taste (Entprellung)
+%define ST_LASTKEY_CS 0xaa      ; dd Zeitpunkt der letzten Taste (Hundertstel)
 %define ST_WIN      0xc0        ; dw Fensterhandle, 0 = keins
 %define ST_MODE     0xc2        ; db 0=normal, 1=Wecker stellen
 %define ST_AL_ON    0xc3        ; db Wecker ein
@@ -155,6 +158,10 @@ app_open:
  mov byte [ST_FSIZE],12
  mov word [ST_W],640
  mov word [ST_H],350
+ mov byte [ST_LASTKEY],0
+ xor ax,ax
+ mov [ST_LASTKEY_CS],ax
+ mov [ST_LASTKEY_CS+2],ax
  xor ax,ax
  mov [ST_SW_START],ax
  mov [ST_SW_START+2],ax
@@ -717,9 +724,17 @@ act_button:
 ; --------------------------------------------------------------------- Eingabe
 ; Annahme spaeterer PC/GEOS-Versionen: CX=Zeichen (CL), DX=Flags
 ; (DL Bit 7 = Taste losgelassen), BP=Scan/Toggle.
+; ACHTUNG (Johannes' Test + GeoWecker/Squad-Bruecke-Erfahrung):
+; GeoWorks 1.2.8 liefert Druck UND Loslassen beide als Zeichen,
+; DL-Bit7 traegt nicht. Ohne Entprellung schalten Umschalt-Tasten
+; doppelt: W oeffnet den Wecker-Stellmodus und schliesst ihn beim
+; Loslassen gleich wieder, E und Leertaste ebenso; auch +/-, Tab,
+; Eingabe/Esc und S wuerden doppelt wirken. R/Z fielen nicht auf,
+; weil sie (fast) idempotent sind. Daher wie GeoWecker: dieselbe
+; Taste innerhalb von 35 Hundertsteln (0,35 s) nur einmal annehmen.
 kbd_char:
  test dl,0x80
- jnz .done                       ; Loslassen ignorieren
+ jnz .done                       ; Loslassen ignorieren, falls markiert
  mov al,cl
  cmp al,'a'
  jb .upper
@@ -727,6 +742,27 @@ kbd_char:
  ja .upper
  sub al,32
 .upper:
+ mov bl,al                       ; Zeichen sichern
+ push bx
+ call update_time
+ call compute_now_cs             ; ST_TMP32 = jetzt (Hundertstel)
+ pop bx
+ cmp bl,[ST_LASTKEY]
+ jne .key_accept
+ mov ax,[ST_TMP32]
+ sub ax,[ST_LASTKEY_CS]
+ mov dx,[ST_TMP32+2]
+ sbb dx,[ST_LASTKEY_CS+2]
+ jnz .key_accept                 ; >655 Hundertstel oder Mitternacht
+ cmp ax,35
+ jb .done                        ; Loslass-Echo derselben Taste
+.key_accept:
+ mov [ST_LASTKEY],bl
+ mov ax,[ST_TMP32]
+ mov [ST_LASTKEY_CS],ax
+ mov ax,[ST_TMP32+2]
+ mov [ST_LASTKEY_CS+2],ax
+ mov al,bl
  cmp byte [ST_RING],0
  je .not_ringing
  cmp al,'S'

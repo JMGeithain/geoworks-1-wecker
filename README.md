@@ -19,15 +19,17 @@ Originaldateien im Projekt, ehrlicher Teststatus statt Behauptungen.
 ihre Icons, starten und funktionieren prinzipiell. Darauf aufbauend
 wurde die Uhr am selben Tag verbessert (Systemschrift Berkeley,
 Teil-Neuzeichnung gegen Flackern, feinere Grafik, siehe Update am
-Ende). Aktuelle Datei: `g1clock.geo`, 11396 Byte, SHA256
-`940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`,
-gebaut mit dem SDK (Commit `8ff60e9`, plus `sdk-patch/icon-support.patch`)
-und NASM 2.16.01, `sdk.pl inspect` ohne Warnungen (11 Ressourcen,
-Icon erhalten). Verifiziert zusätzlich per DOSBox-Laufzeittest mit
-einer Kopie des deutschen GeoWorks 1.2.8 (SVGA 800×600) und den
-Host-Tests unter `tests/`. `native_runtime_tested` bleibt im
-Manifest `false`, bis Johannes auch diese Version auf seinem System
-bestätigt.
+Ende). Aktuelle Datei: `g1clock.geo`, 11476 Byte, SHA256
+`1705d9f32bc085e5f6b6f6787a0aa013b1ac04b9244247ccdbb6bc1fcb575b54`,
+gebaut mit dem SDK (`perl sdk.pl build --project ../geoworks-clock`,
+plus `sdk-patch/icon-support.patch`) und NASM 3.02, `sdk.pl inspect`
+ohne Warnungen (Icon erhalten). Diese Fassung enthält die
+Tasten-Entprellung wie GeoWecker (siehe Update 17.12.2026 am Ende);
+verifiziert per Basebox-Laufzeittest mit einer Kopie des deutschen
+GeoWorks 1.2.8 (SVGA 800×600) und den Host-Tests unter `tests/`.
+`native_runtime_tested` bleibt im Manifest `false`, bis Johannes
+auch diese Version auf seinem System bestätigt (Retest ausstehend).
+Kein GitHub-Upload erfolgt.
 
 ## Vorschau
 
@@ -84,13 +86,20 @@ Das Stellen der Weckzeit schaltet den Wecker automatisch ein.
 Vorgabe nach dem Start ist `KEIN WECKER` mit Weckzeit 07:00.
 Einstellungen werden nicht gespeichert.
 
+Tasten-Entprellung: GeoWorks 1.2.8 liefert Drücken und Loslassen
+beide als Zeichen. Dieselbe Taste wird daher innerhalb von 0,35 s
+nur einmal angenommen (wie GeoWecker), damit Umschalt-Tasten
+(`W`/`E`/Leertaste, auch `+`/`-`/Tab/Eingabe/Esc/`S`) nicht doppelt
+wirken. Bewusstes zweites Drücken danach wirkt, eine andere Taste
+sofort.
+
 ## Projektstruktur
 
 | Datei | Inhalt |
 |---|---|
 | `project.json` | SDK-Manifest: Name `g1clock`, Token `G1CK`, Startgröße 640×350 |
 | `clock.nasm` | Gesamte Anwendung (8086-NASM, eine Datei wie das SDK-Beispiel) |
-| `g1clock.geo` | Gebaute Anwendung (11396 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
+| `g1clock.geo` | Gebaute Anwendung (11476 Byte, Hash siehe oben); Kopie samt `build-report.json` unter `build/` |
 | `tools/render_preview.py` | Layout-Simulation (kein GEOS-Screenshot) |
 | `preview-320.png`, `preview-640.png` | Simulierte Anzeige klein/groß |
 | `tests/test_logic.py` | Host-Tests der Logik (Wecker, Stoppuhr, Layout) |
@@ -304,3 +313,43 @@ bleibt bis zu Johannes' Retest `false`.
 Aktuelle Datei: `g1clock.geo`, 11396 Byte, SHA256
 `940199446c012d02514d247ab0a5158a0e6659bd0c80136757d532df6220881d`.
 Kein GitHub-Upload erfolgt.
+
+## Update 17.12.2026 – Tasten-Entprellung
+
+Wie GeoWecker: GeoWorks 1.2.8 liefert Drücken und Loslassen beide
+als Zeichen (DL-Bit 7 trägt nicht), Umschalt-Tasten schalteten
+dadurch doppelt und hoben sich auf. Jetzt wird dieselbe Taste
+innerhalb von 35 Hundertsteln (0,35 s) nur einmal angenommen
+(`ST_LASTKEY`/`ST_LASTKEY_CS` bei 0A8h/0AAh im DGROUP, Prüfung am
+Kopf von `kbd_char` vor jeder Auswertung). Das deckt alle Tasten
+ab: `W`/`E`/Leertaste/`R`/`Z`/`S` sowie im Stellmodus
+`+`/`-`/`H`/`M`/Tab/Eingabe/Esc. Anzeige, Berkeley-Schrift,
+deutsches Datum und Woche ab MO. unverändert; Icon und Vorschau
+unverändert (Hash-geprüft).
+
+Verifikation: SDK-Build (`perl sdk.pl build --project
+../geoworks-clock`, NASM 3.02), `sdk.pl inspect` ohne Warnungen,
+13 Host-Tests (neu: Entprell-Modell) und statischer Quellcheck
+(215 Labels, DGROUP 0A8h..0FFh) OK. Basebox-Laufzeittest in
+eigener Testkopie des deutschen GeoWorks 1.2.8 (SVGA 800×600,
+Screenshots unter `~/workspace/clock-test/shots/`): Start über
+GeoManager-Icon, jede Taste genau einmal per Automation
+(`E` EIN/AUS, Leertaste Start/Stopp, `R` Runde, `Z` Reset,
+`W` Stellmodus, `+`/`-` je ein Schritt, Tab/`H`/`M` Feldwechsel,
+Eingabe/Esc beendet Stellen) – Kontrolle mit der alten Datei
+zeigte das Doppelt-Schalten (`E` zurück auf `KEIN WECKER`,
+Leertaste Stoppuhr steht). Maus-Schaltflächen EIN/AUS, START,
+RUNDE geprüft; kleines und maximiertes Fenster ohne Überlagerung,
+kein sichtbares Flackern (Teil-Neuzeichnung unverändert),
+Minimieren/Wiederherstellen, Schließen (Alt+F4) und Neustart mit
+Vorgabe `KEIN WECKER` 07:00 geprüft; Mitternachtswechsel
+23:59 → 00:00 mit Datum/Wochentag korrekt. Nicht ausgelöst wurde
+das Klingeln in Basebox (Wecker 00:08/00:09/00:11 blieb stumm) –
+mit der alten Datei ebenfalls nicht, also kein Rückschritt dieser
+Änderung; `S` (Schlummern) ist daher nur über Quellcode und
+Host-Test abgedeckt. `native_runtime_tested` bleibt bis zu
+Johannes' Retest `false`.
+
+Aktuelle Datei: `g1clock.geo`, 11476 Byte, SHA256
+`1705d9f32bc085e5f6b6f6787a0aa013b1ac04b9244247ccdbb6bc1fcb575b54`
+(nach `WORLD` kopieren, alte ersetzen). Kein GitHub-Upload erfolgt.
